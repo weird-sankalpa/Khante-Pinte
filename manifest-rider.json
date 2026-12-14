@@ -1,0 +1,25 @@
+{
+  "name": "Khante Pinte Rider",
+  "short_name": "KP Rider",
+  "description": "Khante Pinte Delivery Partner App",
+  "start_url": "./rider.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#772728",
+  "theme_color": "#772728",
+  "icons": [
+    {
+      "src": "assets/icons/rider-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "assets/icons/rider-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,708 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#f7f4f0" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#12100f" media="(prefers-color-scheme: dark)" />
+  <script>try{var t=localStorage.getItem('kp_active_theme_v1');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}</script>
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Khante Pinte" />
+  <title>Khante Pinte — Late-Night Delivery (9:00 PM – 3:00 AM NPT)</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/png" href="assets/icons/customer-192.png" />
+  <link rel="apple-touch-icon" href="assets/icons/customer-192.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+  <link rel="preconnect" href="https://edxvoeukhxcnrqqbfmaw.supabase.co" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=Oswald:wght@600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.5.1/css/all.min.css" crossorigin="anonymous" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" crossorigin="anonymous" />
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+
+  <!-- CUSTOMER HEADER (No Owner/Rider Links) -->
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="#menu" class="brand" onclick="switchCustomerView('menu'); return false;">
+        <div class="brand-logo">
+          <img src="assets/logo.jpg" alt="Khante Pinte Logo" />
+        </div>
+        <div class="brand-meta">
+          <span class="brand-title">KHANTE <span>PINTE</span></span>
+          <span class="brand-sub">9:00 PM – 3:00 AM • Nepal Time</span>
+        </div>
+      </a>
+
+      <nav class="desktop-nav" aria-label="Primary">
+        <button class="nav-link active" data-view="menu" onclick="switchCustomerView('menu')">
+          <i class="fa-solid fa-utensils"></i> Menu
+        </button>
+        <button class="nav-link" data-view="track" onclick="switchCustomerView('track')">
+          <i class="fa-solid fa-location-dot"></i> Track Order
+        </button>
+        <button class="nav-link" data-view="account" onclick="handleAccountNav()">
+          <i id="desktopAuthIcon" class="fa-solid fa-right-to-bracket"></i>
+          <span id="desktopAuthText">Login / Sign Up</span>
+        </button>
+      </nav>
+
+      <div class="header-right">
+        <button id="headerThemeBtn" class="header-theme-btn hidden" onclick="cycleUserThemePreference()" title="Theme: System (Tap to switch)" aria-label="Switch Theme">
+          <i id="headerThemeIcon" class="fa-solid fa-circle-half-stroke"></i>
+        </button>
+        <button class="header-auth-btn" onclick="handleAccountNav()" aria-label="Account or Login">
+          <img id="headerUserAvatar" class="header-user-avatar hidden" alt="Profile" />
+          <i id="headerUserIcon" class="fa-regular fa-user"></i>
+          <span id="headerUserLabel" class="header-auth-label">Login</span>
+        </button>
+        <button class="cart-icon-btn" onclick="openCartModal()" aria-label="Open Cart">
+          <i class="fa-solid fa-bag-shopping"></i>
+          <span id="headerCartBadge" class="badge-count hidden">0</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <main class="container">
+
+    <!-- ====================================================================
+         VIEW 1: MENU & STOREFRONT
+         ==================================================================== -->
+    <section id="view-menu" class="view-section active">
+      <div class="hero-wrap">
+        <div class="hero-card">
+          <div>
+            <div class="hero-status-bar">
+              <div id="heroStatusBadge" class="status-badge">
+                <span id="heroStatusDot" class="status-dot"></span>
+                <span id="heroStatusText">Checking Nepal Time...</span>
+              </div>
+            </div>
+            <div class="hero-top-row">
+              <div class="hero-logo-mobile">
+                <img src="assets/logo.jpg" alt="Khante Pinte" />
+              </div>
+              <div style="min-width:0;">
+                <h1 class="hero-title" style="margin-bottom:2px;">KHANTE <span>PINTE</span></h1>
+                <div class="hero-mobile-hours">9:00 PM – 3:00 AM • Nepal Time</div>
+              </div>
+            </div>
+
+            <p class="hero-text" style="margin-top: 8px;">
+              Fresh grill, sekuwa, momo, snacks &amp; cold drinks delivered at night from <strong>9:00 PM to 3:00 AM Nepal Time</strong>. Order directly as a guest or sign in with Google or Email.
+            </p>
+
+            <div class="hero-actions">
+              <button class="btn btn-primary" onclick="document.getElementById('menuCatalog').scrollIntoView({behavior:'smooth'})">
+                <i class="fa-solid fa-utensils"></i> Order Now
+              </button>
+              <button class="btn btn-outline" onclick="switchCustomerView('track')">
+                <i class="fa-solid fa-location-crosshairs"></i> Track Order
+              </button>
+              <button id="heroAuthBtn" class="btn btn-ghost" onclick="openAuthModal(false)">
+                <i class="fa-solid fa-user-plus"></i> Login / Sign Up
+              </button>
+            </div>
+
+            <div class="hero-info-strip">
+              <span><img src="assets/payments/esewa.webp" alt="eSewa" class="pay-logo-sm" /> eSewa</span>
+              <span><img src="assets/payments/khalti.svg" alt="Khalti" class="pay-logo-sm" /> Khalti</span>
+              <span><img src="assets/payments/fonepay.webp" alt="Fonepay" class="pay-logo-sm" /> Fonepay (Any Mobile Banking)</span>
+              <span><i class="fa-solid fa-money-bill-wave"></i> Cash on Delivery</span>
+              <span><i class="fa-solid fa-motorcycle"></i> Short Ride Rs. 50 • Long Ride Rs. 150</span>
+            </div>
+          </div>
+
+          <div class="hero-side-card">
+            <div class="hero-logo-desktop">
+              <img src="assets/logo.jpg" alt="Khante Pinte Emblem" />
+            </div>
+            <div class="hours-summary">
+              <div class="hours-label">Delivery Hours (Nepal Time)</div>
+              <div class="hours-value">9:00 PM – 3:00 AM</div>
+              <div id="heroCountdown" class="hours-sub">Checking schedule...</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- MENU CATALOG -->
+      <div id="menuCatalog">
+        <div class="section-head">
+          <h2 class="section-title">MENU</h2>
+        </div>
+
+        <div class="menu-toolbar">
+          <div class="cat-scroll" id="categoryTabs">
+            <button class="cat-btn active" onclick="setCategory('all', this)"><i class="fa-solid fa-border-all"></i> All</button>
+            <button class="cat-btn" onclick="setCategory('momo', this)"><i class="fa-solid fa-bowl-food"></i> Momo</button>
+            <button class="cat-btn" onclick="setCategory('khaja', this)"><i class="fa-solid fa-utensils"></i> Khaja</button>
+            <button class="cat-btn" onclick="setCategory('starter', this)"><i class="fa-solid fa-fire-burner"></i> Starter</button>
+            <button class="cat-btn" onclick="setCategory('shitan', this)"><i class="fa-solid fa-drumstick-bite"></i> Shitan</button>
+            <button class="cat-btn" onclick="setCategory('bhojan', this)"><i class="fa-solid fa-bowl-rice"></i> Bhojan</button>
+            <button class="cat-btn" onclick="setCategory('curry', this)"><i class="fa-solid fa-plate-wheat"></i> Curry &amp; Gravy</button>
+            <button class="cat-btn" onclick="setCategory('pizza', this)"><i class="fa-solid fa-pizza-slice"></i> Pizza</button>
+            <button class="cat-btn" onclick="setCategory('burger', this)"><i class="fa-solid fa-burger"></i> Burger</button>
+            <button class="cat-btn" onclick="setCategory('salad', this)"><i class="fa-solid fa-leaf"></i> Salad</button>
+            <button class="cat-btn" onclick="setCategory('sweets', this)"><i class="fa-solid fa-cake-candles"></i> Sweets &amp; Cake</button>
+            <button class="cat-btn" onclick="setCategory('beverages', this)"><i class="fa-solid fa-bottle-droplet"></i> Beverages</button>
+          </div>
+
+          <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+            <div class="diet-filter-row" id="dietFilterTabs">
+              <button class="chip active" onclick="setDietFilter('all', this)">All</button>
+              <button class="chip" onclick="setDietFilter('veg', this)"><span class="veg-dot" style="display:inline-flex; vertical-align:middle; margin-right:4px;"></span>Veg</button>
+              <button class="chip" onclick="setDietFilter('nonveg', this)"><span class="veg-dot nonveg" style="display:inline-flex; vertical-align:middle; margin-right:4px;"></span>Non-Veg</button>
+              <button class="chip hidden" id="offersFilterChip" onclick="setDietFilter('offers', this)"><i class="fa-solid fa-tag" style="color:var(--crimson);"></i> Offers (<span id="offersCountBadge">0</span>)</button>
+            </div>
+            <div class="search-wrap" style="flex:1; min-width:200px;">
+              <i class="fa-solid fa-magnifying-glass"></i>
+              <input type="text" id="menuSearchInput" placeholder="Search momo, chowmein, biryani, fanta..." oninput="renderMenu()" />
+            </div>
+          </div>
+        </div>
+
+        <div id="menuGrid" class="menu-grid">
+          <div class="empty-state" style="grid-column:1/-1;"><i class="fa-solid fa-spinner fa-spin"></i>Loading live menu...</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ====================================================================
+         VIEW 2: LIVE ORDER TRACKING (Real Map & Real Orders Only)
+         ==================================================================== -->
+    <section id="view-track" class="view-section" style="padding-top: 14px;">
+      <div class="panel track-panel">
+        <div class="track-search-card">
+          <div class="track-panel-head">
+            <div class="track-title-row">
+              <h2 class="panel-title"><i class="fa-solid fa-location-dot"></i> TRACK ORDER</h2>
+              <span class="track-live-pill"><span class="track-live-dot"></span> Live</span>
+            </div>
+            <p class="panel-sub track-panel-sub">Follow your delivery live from kitchen to doorstep.</p>
+          </div>
+
+          <div class="track-bar">
+            <div class="track-input-wrap">
+              <i class="fa-solid fa-magnifying-glass track-input-icon"></i>
+              <input type="text" id="trackSearchInput" class="form-input" placeholder="Order ID or phone number" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();searchOrderToTrack();}" />
+            </div>
+            <button class="btn btn-primary track-search-btn" onclick="searchOrderToTrack()">
+              <i class="fa-solid fa-location-crosshairs"></i> <span>Track</span>
+            </button>
+          </div>
+
+          <div id="recentTrackChips" class="chip-row track-chips-row"></div>
+        </div>
+
+        <div id="trackerResultArea"></div>
+      </div>
+    </section>
+
+    <!-- ====================================================================
+         VIEW 3: CUSTOMER ACCOUNT
+         ==================================================================== -->
+    <section id="view-account" class="view-section" style="padding-top: 18px;">
+      <div id="accountContent"></div>
+    </section>
+
+  </main>
+
+  <!-- FLOATING CART BAR -->
+  <div id="floatingCartBar" class="floating-cart hidden" onclick="openCartModal()">
+    <div>
+      <div style="font-weight:700; font-size:0.9rem;"><span id="floatCartCount">0</span> item(s)</div>
+      <div class="floating-cart-sub">Tap to checkout</div>
+    </div>
+    <div style="display:flex; align-items:center; gap:10px;">
+      <strong id="floatCartTotal" class="floating-cart-total">Rs. 0</strong>
+      <span class="btn btn-primary btn-sm">Checkout <i class="fa-solid fa-arrow-right"></i></span>
+    </div>
+  </div>
+
+  <!-- FOOTER (Customer Links Only, Font Awesome Icons) -->
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div style="display:flex; align-items:center; gap:10px;">
+        <div class="brand-logo" style="width:36px; height:36px;">
+          <img src="assets/logo.jpg" alt="Khante Pinte" />
+        </div>
+        <div>
+          <strong style="font-family:var(--font-display); letter-spacing:0.6px;">KHANTE PINTE</strong>
+          <div style="font-size:0.75rem; color:var(--text-muted);">Open 9:00 PM – 3:00 AM Nepal Time • Delivery Rs. 50 (Short) / Rs. 150 (Long)</div>
+          <div style="font-size:0.74rem; color:var(--text-muted); margin-top:2px;">
+            <i class="fa-solid fa-phone" style="color:var(--crimson);"></i> <a href="tel:9822551213">9822551213</a> / <a href="tel:9849073408">9849073408</a>
+            &nbsp;•&nbsp;
+            <i class="fa-brands fa-whatsapp" style="color:var(--open);"></i> <a href="https://wa.me/9779804364438" target="_blank" rel="noopener">9804364438</a>
+          </div>
+        </div>
+      </div>
+
+      <div class="footer-links">
+        <button class="footer-link" onclick="switchCustomerView('menu')">
+          <i class="fa-solid fa-utensils"></i> Menu
+        </button>
+        <button class="footer-link" onclick="switchCustomerView('track')">
+          <i class="fa-solid fa-location-dot"></i> Track Order
+        </button>
+        <button class="footer-link" onclick="openCartModal()">
+          <i class="fa-solid fa-bag-shopping"></i> Cart
+        </button>
+        <button id="footerAuthLink" class="footer-link" onclick="handleAccountNav()">
+          <i id="footerAuthIcon" class="fa-solid fa-right-to-bracket"></i>
+          <span id="footerAuthText">Login / Sign Up</span>
+        </button>
+      </div>
+    </div>
+  </footer>
+
+  <!-- MOBILE BOTTOM NAVIGATION -->
+  <nav class="mobile-bottom-nav" aria-label="Mobile Navigation">
+    <button class="bnav-btn active" data-view="menu" onclick="switchCustomerView('menu')">
+      <i class="fa-solid fa-utensils"></i>
+      <span>Menu</span>
+    </button>
+    <button class="bnav-btn" data-view="track" onclick="switchCustomerView('track')">
+      <i class="fa-solid fa-location-dot"></i>
+      <span>Track</span>
+    </button>
+    <button class="bnav-btn" id="bnavCartBtn" onclick="openCartModal()">
+      <i class="fa-solid fa-bag-shopping"></i>
+      <span>Cart</span>
+      <span id="mobileCartBadge" class="bnav-badge hidden">0</span>
+    </button>
+    <button class="bnav-btn" data-view="account" onclick="handleAccountNav()">
+      <i id="mobileAuthIcon" class="fa-solid fa-right-to-bracket"></i>
+      <span id="mobileAuthLabel">Login</span>
+    </button>
+  </nav>
+
+  <!-- ======================================================================
+       MODAL 1: CART & CHECKOUT (Real Leaflet GPS Map + Rs. 150 Delivery)
+       ====================================================================== -->
+  <div id="cartModal" class="modal-backdrop" onclick="if(event.target===this) closeModal('cartModal')">
+    <div class="modal-sheet">
+      <div class="sheet-handle"></div>
+      <div class="modal-head">
+        <h3 class="modal-title"><i class="fa-solid fa-bag-shopping"></i> CART &amp; CHECKOUT</h3>
+        <button class="close-btn" onclick="closeModal('cartModal')" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+
+      <div id="cartClosedNotice" class="note-box hidden" style="margin-bottom:12px;">
+        <i class="fa-regular fa-clock" style="color:var(--amber);"></i>
+        <strong>Currently Closed (Nepal Time).</strong> Delivery hours are 9:00 PM – 3:00 AM NPT. You can still place a pre-order for 9:00 PM.
+      </div>
+
+      <div id="cartItemsList"></div>
+
+      <div id="cartCheckoutBody" class="hidden">
+        <div style="display:flex; gap:8px; margin:12px 0 8px;">
+          <input type="text" id="promoCodeInput" class="form-input" placeholder="Enter voucher code" />
+          <button type="button" id="applyVoucherBtn" class="btn btn-outline btn-sm" onclick="applyPromoCode()">Apply</button>
+        </div>
+        <div id="appliedVoucherRow" class="hidden" style="margin-bottom:10px; font-size:0.78rem; display:flex; align-items:center; justify-content:space-between; background:var(--open-bg); color:var(--open-text); border:1px solid var(--open-border); border-radius:var(--radius-sm); padding:6px 10px;">
+          <span id="appliedVoucherText"></span>
+          <button type="button" style="color:var(--open-text); font-weight:700; font-size:0.74rem;" onclick="removeAppliedVoucher()"><i class="fa-solid fa-xmark"></i> Remove</button>
+        </div>
+
+        <div id="cartSummaryBox" style="background-color:var(--bg); border:1px solid var(--border); border-radius:var(--radius-md); padding:12px; margin-bottom:14px;"></div>
+
+        <!-- Guest / Account Strip -->
+        <div style="background-color:var(--bg); border:1px solid var(--border); border-radius:var(--radius-md); padding:10px 12px; margin-bottom:14px; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+          <div style="font-size:0.8rem;">
+            <strong id="checkoutModeLabel">Ordering as Guest</strong>
+            <div id="checkoutModeSub" style="color:var(--text-muted); font-size:0.74rem;">No account needed, or sign in with Google / Email.</div>
+          </div>
+          <button type="button" id="checkoutSwitchAuthBtn" class="btn btn-ghost btn-sm" onclick="openAuthModal(true)">Login / Sign Up</button>
+        </div>
+
+        <form id="checkoutForm" onsubmit="submitCustomerOrder(event)">
+          <div class="form-grid two-col" style="margin-bottom:12px;">
+            <div class="form-group">
+              <label class="form-label">Full Name <span class="req">*</span></label>
+              <input type="text" id="coName" class="form-input" placeholder="Your full name" required />
+            </div>
+            <div class="form-group">
+              <label class="form-label">Nepal Phone Number <span class="req">*</span></label>
+              <input type="tel" id="coPhone" class="form-input" placeholder="98XXXXXXXX" required />
+            </div>
+          </div>
+
+          <!-- DELIVERY LOCATION PICKER -->
+          <div class="form-group" style="margin-bottom:12px;">
+            <label class="form-label">
+              <span>Delivery Location <span class="req">*</span></span>
+              <span style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                <button type="button" id="coSaveAddrBtn" class="btn btn-ghost btn-sm hidden" style="min-height:30px; padding:4px 10px; font-size:0.74rem;" onclick="openAddressModalFromCheckout()">
+                  <i class="fa-regular fa-bookmark"></i> Save Pin
+                </button>
+                <button type="button" class="btn btn-primary btn-sm" style="min-height:30px; padding:4px 11px; font-size:0.74rem;" onclick="useRealGpsCheckout()">
+                  <i class="fa-solid fa-location-crosshairs"></i> Auto Detect Location
+                </button>
+              </span>
+            </label>
+
+            <div class="location-box">
+              <div id="coSavedAddressesWrap" class="hidden" style="display:flex; flex-direction:column; gap:6px;"></div>
+
+              <div class="geo-search-row">
+                <input type="text" id="coGeoSearch" class="form-input" placeholder="Search area, street, or chowk (e.g. Tankisinuwari)..." onkeydown="if(event.key==='Enter'){event.preventDefault(); searchCheckoutAddress();}" />
+                <button type="button" class="btn btn-outline btn-sm" onclick="searchCheckoutAddress()" aria-label="Search location">
+                  <i class="fa-solid fa-magnifying-glass"></i>
+                </button>
+              </div>
+              <div id="coGeoResults" class="geo-results hidden"></div>
+
+              <div class="map-shell">
+                <div id="coLeafletMap" class="leaflet-map-container"></div>
+
+                <div class="map-style-switcher" role="group" aria-label="Map style">
+                  <button type="button" id="coStyleStreetBtn" class="map-style-btn active" onclick="setCheckoutMapStyle('street')">
+                    <i class="fa-solid fa-map"></i> Map
+                  </button>
+                  <button type="button" id="coStyleSatBtn" class="map-style-btn" onclick="setCheckoutMapStyle('sat')">
+                    <i class="fa-solid fa-earth-asia"></i> Satellite
+                  </button>
+                </div>
+
+                <button type="button" id="coLocateFab" class="map-locate-fab" onclick="autoDetectGpsCheckout(true)" title="Auto Detect My GPS Location" aria-label="Auto Detect My Location">
+                  <i class="fa-solid fa-location-crosshairs"></i>
+                </button>
+
+                <div id="coGpsStatusPill" class="map-gps-pill searching">
+                  <i class="fa-solid fa-spinner fa-spin"></i>
+                  <span>Detecting your location...</span>
+                </div>
+
+                <div id="coMapOverlay" class="map-loading-overlay hidden">
+                  <i class="fa-solid fa-location-crosshairs" style="font-size:1.8rem; color:var(--crimson);"></i>
+                  <div id="coMapOverlayTitle">Finding your location...</div>
+                  <div id="coMapOverlaySub" style="font-size:0.76rem; color:var(--text-muted); max-width:290px;"></div>
+                </div>
+              </div>
+
+              <div id="coCoordReadout" style="font-size:0.74rem; color:var(--text-muted);">
+                Drag the pin or tap anywhere on the map to adjust your exact doorstep.
+              </div>
+
+              <input type="text" id="coAddress" class="form-input" placeholder="Exact street / tole / ward address" required />
+
+              <div>
+                <button type="button" class="toggle-link" onclick="toggleAdditionalLocation()">
+                  <i id="coAddLocIcon" class="fa-solid fa-plus-circle"></i>
+                  <span>Add additional location details (Landmark, floor, gate, note)</span>
+                </button>
+                <div id="coAddLocBox" class="hidden" style="margin-top:8px; display:flex; flex-direction:column; gap:8px;">
+                  <input type="text" id="coLandmark" class="form-input" placeholder="Nearby landmark (e.g. Opposite hospital / bank)" />
+                  <textarea id="coLocationNote" class="form-textarea" placeholder="Extra directions (floor, gate color, call on arrival)"></textarea>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tip Your Rider (100% goes to Rider) -->
+          <div class="form-group" style="margin-bottom:14px;">
+            <label class="form-label">
+              <span><i class="fa-solid fa-heart" style="color:var(--crimson);"></i> Tip Your Rider (Optional)</span>
+              <span style="font-size:0.72rem; color:var(--open-text); font-weight:600;">100% goes to your rider</span>
+            </label>
+            <div class="tip-row" id="coTipRow">
+              <button type="button" class="tip-btn active" data-tip="0" onclick="selectRiderTip(0, this)">No Tip</button>
+              <button type="button" class="tip-btn" data-tip="20" onclick="selectRiderTip(20, this)">Rs. 20</button>
+              <button type="button" class="tip-btn" data-tip="50" onclick="selectRiderTip(50, this)">Rs. 50</button>
+              <button type="button" class="tip-btn" data-tip="100" onclick="selectRiderTip(100, this)">Rs. 100</button>
+              <input type="number" id="coCustomTip" class="form-input" min="0" max="10000" step="10" placeholder="Custom Rs." style="width:108px; min-height:36px; padding:6px 10px; font-size:0.8rem;" oninput="onCustomTipChange(this.value)" />
+            </div>
+          </div>
+
+          <!-- Payment Methods -->
+          <div class="form-group" style="margin-bottom:14px;">
+            <label class="form-label">Payment Method <span class="req">*</span></label>
+            <div class="payment-grid" id="coPaymentGrid">
+              <div class="pay-card selected" data-method="esewa" onclick="selectPaymentMethod('esewa')">
+                <div class="pay-card-top">
+                  <span>eSewa</span>
+                  <img src="assets/payments/esewa.webp" alt="eSewa" class="pay-logo" />
+                </div>
+                <small>Nepal Digital Wallet</small>
+              </div>
+              <div class="pay-card" data-method="khalti" onclick="selectPaymentMethod('khalti')">
+                <div class="pay-card-top">
+                  <span>Khalti</span>
+                  <img src="assets/payments/khalti.svg" alt="Khalti" class="pay-logo" />
+                </div>
+                <small>Khalti Wallet / QR</small>
+              </div>
+              <div class="pay-card" data-method="mobile_bank" onclick="selectPaymentMethod('mobile_bank')">
+                <div class="pay-card-top">
+                  <span>Fonepay</span>
+                  <img src="assets/payments/fonepay.webp" alt="Fonepay" class="pay-logo" />
+                </div>
+                <small>Any Mobile Banking</small>
+              </div>
+              <div class="pay-card" data-method="cod" onclick="selectPaymentMethod('cod')">
+                <div class="pay-card-top">
+                  <span>Cash on Delivery</span>
+                  <i class="fa-solid fa-money-bill-wave" style="color:var(--amber); font-size:1.2rem;"></i>
+                </div>
+                <small>Pay at doorstep</small>
+              </div>
+            </div>
+
+            <div id="coPaymentExtra" class="pay-extra"></div>
+          </div>
+
+          <button type="submit" id="coSubmitBtn" class="btn btn-primary btn-block">
+            <i class="fa-solid fa-check"></i> Place Order
+          </button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================================================================
+       MODAL 2: SIGN IN / SIGN UP (Email & Password, Email OTP, Google, Guest)
+       ====================================================================== -->
+  <div id="authModal" class="modal-backdrop" onclick="if(event.target===this) closeModal('authModal')">
+    <div class="modal-sheet" style="max-width:430px;">
+      <div class="sheet-handle"></div>
+      <div class="modal-head">
+        <h3 class="modal-title" id="authModalTitle"><i class="fa-solid fa-user-circle"></i> SIGN IN</h3>
+        <button class="close-btn" onclick="closeModal('authModal')" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+
+      <div class="seg-tabs" id="authModeTabs">
+        <button type="button" id="tabAuthSignIn" class="seg-tab active" onclick="setAuthTabMode('signin')">Sign In</button>
+        <button type="button" id="tabAuthSignUp" class="seg-tab" onclick="setAuthTabMode('signup')">Sign Up</button>
+      </div>
+
+      <button type="button" class="btn-google" onclick="signInWithRealGoogle()">
+        <i class="fa-brands fa-google" style="color:#ea4335; font-size:1.05rem;"></i>
+        <span id="googleAuthBtnText">Sign in with Google</span>
+      </button>
+
+      <div class="auth-divider">or continue with email</div>
+
+      <!-- Primary Instant Email & Password Form (Zero Email Rate Limits) -->
+      <form id="emailPasswordForm" onsubmit="submitEmailPasswordAuth(event)" class="form-grid">
+        <div id="authNameFieldGroup" class="form-group hidden">
+          <label class="form-label">Full Name <span class="req">*</span></label>
+          <input type="text" id="authFullName" class="form-input" placeholder="Enter your full name" />
+        </div>
+        <div id="authPhoneFieldGroup" class="form-group hidden">
+          <label class="form-label">Phone Number (Optional)</label>
+          <input type="tel" id="authPhoneSignup" class="form-input" placeholder="98XXXXXXXX" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Email Address <span class="req">*</span></label>
+          <input type="email" id="authEmailInput" class="form-input" placeholder="name@gmail.com" required />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Password <span class="req">*</span></label>
+          <input type="password" id="authPasswordInput" class="form-input" placeholder="Minimum 6 characters" minlength="6" required />
+        </div>
+        <button type="submit" id="authPassSubmitBtn" class="btn btn-primary btn-block">
+          <i class="fa-solid fa-right-to-bracket"></i> Sign In
+        </button>
+        <button type="button" class="toggle-link" style="justify-content:center;" onclick="toggleCustomerOtpMode(true)">
+          <i class="fa-solid fa-envelope-open-text"></i> Use Email OTP instead
+        </button>
+      </form>
+
+      <!-- Optional Email OTP Flow -->
+      <form id="emailOtpRequestForm" onsubmit="sendRealEmailOtp(event)" class="form-grid hidden">
+        <div class="form-group">
+          <label class="form-label">Email Address <span class="req">*</span></label>
+          <input type="email" id="authOtpEmailInput" class="form-input" placeholder="name@gmail.com" required />
+        </div>
+        <button type="submit" id="sendOtpBtn" class="btn btn-primary btn-block">
+          <i class="fa-solid fa-paper-plane"></i> Send OTP
+        </button>
+        <button type="button" class="toggle-link" style="justify-content:center;" onclick="toggleCustomerOtpMode(false)">
+          <i class="fa-solid fa-key"></i> Back to Email &amp; Password
+        </button>
+      </form>
+
+      <form id="emailOtpVerifyForm" onsubmit="verifyRealEmailOtp(event)" class="form-grid hidden" style="margin-top:12px;">
+        <div class="note-box">
+          Enter the 6-digit OTP sent to <strong id="otpTargetEmail"></strong>.
+        </div>
+        <div class="form-group">
+          <label class="form-label">OTP Code <span class="req">*</span></label>
+          <input type="text" id="authOtpToken" class="form-input" placeholder="6-digit OTP" inputmode="numeric" required />
+        </div>
+        <button type="submit" id="verifyOtpBtn" class="btn btn-primary btn-block">
+          <i class="fa-solid fa-check"></i> Verify &amp; Continue
+        </button>
+        <button type="button" class="btn btn-ghost btn-sm btn-block" onclick="resetOtpForm()">Change Email</button>
+      </form>
+
+      <div style="margin-top:14px;">
+        <button type="button" class="btn btn-ghost btn-block btn-sm" onclick="continueAsGuest()">
+          <i class="fa-solid fa-arrow-right"></i> Continue as Guest
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================================================================
+       MODAL 3: EDIT CUSTOMER PROFILE & PROFILE PICTURE
+       ====================================================================== -->
+  <div id="profileModal" class="modal-backdrop" onclick="if(event.target===this) closeModal('profileModal')">
+    <div class="modal-sheet" style="max-width:440px;">
+      <div class="sheet-handle"></div>
+      <div class="modal-head">
+        <h3 class="modal-title"><i class="fa-solid fa-user-pen"></i> EDIT PROFILE</h3>
+        <button class="close-btn" onclick="closeModal('profileModal')" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+
+      <form onsubmit="saveCustomerProfile(event)" class="form-grid">
+        <div style="display:flex; align-items:center; gap:14px; padding:10px 12px; background-color:var(--bg); border:1px solid var(--border); border-radius:var(--radius-md);">
+          <div id="profModalAvatarPreview" class="avatar-circle profile-avatar-lg">KP</div>
+          <div style="display:flex; flex-direction:column; gap:6px; flex:1;">
+            <strong style="font-size:0.86rem;">Profile Picture</strong>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <label class="btn btn-outline btn-sm" style="cursor:pointer;">
+                <i class="fa-solid fa-camera"></i> Choose Photo
+                <input type="file" id="profAvatarFile" accept="image/*" style="display:none;" onchange="handleAvatarFileSelect(event)" />
+              </label>
+              <button type="button" id="profRemoveAvatarBtn" class="btn btn-ghost btn-sm hidden" onclick="removeSelectedAvatar()">
+                <i class="fa-solid fa-trash"></i> Remove
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="profEditName">Full Name <span class="req">*</span></label>
+          <input type="text" id="profEditName" class="form-input" placeholder="Your full name" required />
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="profEditPhone">Nepal Phone Number</label>
+          <input type="tel" id="profEditPhone" class="form-input" placeholder="98XXXXXXXX" />
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="profEditEmail">Email Address</label>
+          <input type="email" id="profEditEmail" class="form-input" disabled />
+        </div>
+
+        <button type="submit" id="saveProfileBtn" class="btn btn-primary btn-block">
+          <i class="fa-solid fa-check"></i> Save Changes
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ======================================================================
+       MODAL 4: ADD / EDIT SAVED ADDRESS (With Map & GPS)
+       ====================================================================== -->
+  <div id="addressModal" class="modal-backdrop" onclick="if(event.target===this) closeAddressModal()">
+    <div class="modal-sheet" style="max-width:520px;">
+      <div class="sheet-handle"></div>
+      <div class="modal-head">
+        <h3 class="modal-title" id="addressModalTitle"><i class="fa-solid fa-location-dot"></i> ADD ADDRESS</h3>
+        <button class="close-btn" onclick="closeAddressModal()" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+
+      <form onsubmit="saveAccountAddress(event)" class="form-grid">
+        <div class="form-group">
+          <label class="form-label" for="accAddrLabel">Save As <span class="req">*</span></label>
+          <div class="chip-row" style="margin-bottom:6px;">
+            <button type="button" class="chip" onclick="setAddrModalLabel('Home')"><i class="fa-solid fa-house"></i> Home</button>
+            <button type="button" class="chip" onclick="setAddrModalLabel('Work')"><i class="fa-solid fa-briefcase"></i> Work</button>
+            <button type="button" class="chip" onclick="setAddrModalLabel('Hostel')"><i class="fa-solid fa-bed"></i> Hostel</button>
+            <button type="button" class="chip" onclick="setAddrModalLabel('Other')"><i class="fa-solid fa-location-dot"></i> Other</button>
+          </div>
+          <input type="text" id="accAddrLabel" class="form-input" value="Home" placeholder="e.g. Home, Work, Hostel" required />
+        </div>
+
+        <div class="location-box">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+            <span style="font-size:0.78rem; font-weight:700;">Pin Delivery Location</span>
+            <button type="button" class="btn btn-primary btn-sm" style="min-height:28px; padding:3px 10px; font-size:0.72rem;" onclick="autoDetectGpsAddressModal(true)">
+              <i class="fa-solid fa-location-crosshairs"></i> Auto Detect Location
+            </button>
+          </div>
+          <div class="geo-search-row">
+            <input type="text" id="accGeoSearch" class="form-input" placeholder="Search area, street, or chowk..." onkeydown="if(event.key==='Enter'){event.preventDefault(); searchAccountAddress();}" />
+            <button type="button" class="btn btn-outline btn-sm" onclick="searchAccountAddress()" aria-label="Search location">
+              <i class="fa-solid fa-magnifying-glass"></i>
+            </button>
+          </div>
+          <div id="accGeoResults" class="geo-results hidden"></div>
+
+          <div class="map-shell">
+            <div id="accAddressMap" class="leaflet-map-container"></div>
+
+            <div class="map-style-switcher" role="group" aria-label="Map style">
+              <button type="button" id="accStyleStreetBtn" class="map-style-btn active" onclick="setAddressModalMapStyle('street')">
+                <i class="fa-solid fa-map"></i> Map
+              </button>
+              <button type="button" id="accStyleSatBtn" class="map-style-btn" onclick="setAddressModalMapStyle('sat')">
+                <i class="fa-solid fa-earth-asia"></i> Satellite
+              </button>
+            </div>
+
+            <button type="button" id="accLocateFab" class="map-locate-fab" onclick="autoDetectGpsAddressModal(true)" title="Auto Detect My GPS Location" aria-label="Auto Detect My Location">
+              <i class="fa-solid fa-location-crosshairs"></i>
+            </button>
+
+            <div id="accGpsStatusPill" class="map-gps-pill searching">
+              <i class="fa-solid fa-spinner fa-spin"></i>
+              <span>Detecting your location...</span>
+            </div>
+
+            <div id="accMapOverlay" class="map-loading-overlay hidden">
+              <i class="fa-solid fa-location-crosshairs" style="font-size:1.8rem; color:var(--crimson);"></i>
+              <div id="accMapOverlayTitle">Finding your location...</div>
+              <div id="accMapOverlaySub" style="font-size:0.76rem; color:var(--text-muted); max-width:290px;"></div>
+            </div>
+          </div>
+
+          <div id="accAddrCoordReadout" style="font-size:0.74rem; color:var(--text-muted);">
+            Drag the pin or tap anywhere on the map to set your exact doorstep.
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="accAddrStreet">Street / Tole / Ward Address <span class="req">*</span></label>
+          <input type="text" id="accAddrStreet" class="form-input" placeholder="Exact street / tole / ward address" required />
+        </div>
+
+        <div class="form-grid two-col">
+          <div class="form-group">
+            <label class="form-label" for="accAddrLandmark">Nearby Landmark</label>
+            <input type="text" id="accAddrLandmark" class="form-input" placeholder="e.g. Opposite hospital / bank" />
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="accAddrNote">Floor / Gate / Note</label>
+            <input type="text" id="accAddrNote" class="form-input" placeholder="e.g. 2nd floor, blue gate" />
+          </div>
+        </div>
+
+        <label style="display:inline-flex; align-items:center; gap:8px; font-size:0.84rem; cursor:pointer;">
+          <input type="checkbox" id="accAddrDefault" />
+          <span>Use as my default delivery address</span>
+        </label>
+
+        <button type="submit" id="saveAddressBtn" class="btn btn-primary btn-block">
+          <i class="fa-solid fa-check"></i> Save Address
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" crossorigin="anonymous"></script>
+  <script defer src="js/supabase-client.js"></script>
+  <script defer src="js/customer.js"></script>
+</body>
+</html>

@@ -1,0 +1,25 @@
+{
+  "name": "Khante Pinte Owner",
+  "short_name": "KP Owner",
+  "description": "Khante Pinte Owner Admin & Analytics App",
+  "start_url": "./owner.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#772728",
+  "theme_color": "#772728",
+  "icons": [
+    {
+      "src": "assets/icons/owner-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "assets/icons/owner-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#f7f4f0" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#12100f" media="(prefers-color-scheme: dark)" />
+  <script>try{var t=localStorage.getItem('kp_active_theme_v1');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}</script>
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="KP Rider" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>Rider Portal — Khante Pinte</title>
+  <link rel="manifest" href="manifest-rider.json" />
+  <link rel="icon" type="image/png" href="assets/icons/rider-192.png" />
+  <link rel="apple-touch-icon" href="assets/icons/rider-192.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=Oswald:wght@600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.5.1/css/all.min.css" crossorigin="anonymous" />
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="brand">
+        <div class="brand-logo maroon-icon" aria-label="Khante Pinte Rider">
+          <i class="fa-solid fa-motorcycle"></i>
+        </div>
+        <div class="brand-meta">
+          <span class="brand-title">KHANTE <span>PINTE</span></span>
+          <span class="brand-sub">Rider Delivery App</span>
+        </div>
+      </div>
+
+      <div class="header-right">
+        <span class="promo-pill"><i class="fa-solid fa-motorcycle"></i> Rider App</span>
+      </div>
+    </div>
+  </header>
+
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <main class="container" style="padding-top: 18px; padding-bottom: 24px;">
+    <div id="riderPortalContainer">
+      <div class="empty-state"><i class="fa-solid fa-spinner fa-spin"></i>Connecting to Supabase...</div>
+    </div>
+  </main>
+
+  <nav id="riderBottomNav" class="mobile-bottom-nav hidden" style="grid-template-columns: repeat(3, 1fr);" aria-label="Rider Navigation">
+    <button class="bnav-btn active" data-rtab="parcels" onclick="setRiderTab('parcels')">
+      <i class="fa-solid fa-box-open"></i>
+      <span>Parcels</span>
+    </button>
+    <button class="bnav-btn" data-rtab="self_order" onclick="setRiderTab('self_order')">
+      <i class="fa-solid fa-utensils"></i>
+      <span>Self Order</span>
+    </button>
+    <button class="bnav-btn" data-rtab="completed" onclick="setRiderTab('completed')">
+      <i class="fa-solid fa-circle-check"></i>
+      <span>Completed</span>
+    </button>
+  </nav>
+
+  <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.min.js" crossorigin="anonymous"></script>
+  <script defer src="js/supabase-client.js"></script>
+  <script defer src="js/rider.js"></script>
+</body>
+</html>

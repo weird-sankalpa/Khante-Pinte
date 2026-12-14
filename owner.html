@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#f7f4f0" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#12100f" media="(prefers-color-scheme: dark)" />
+  <script>try{var t=localStorage.getItem('kp_active_theme_v1');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}</script>
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="KP Owner" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>Owner Portal — Khante Pinte</title>
+  <link rel="manifest" href="manifest-owner.json" />
+  <link rel="icon" type="image/png" href="assets/icons/owner-192.png" />
+  <link rel="apple-touch-icon" href="assets/icons/owner-192.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=Oswald:wght@600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.5.1/css/all.min.css" crossorigin="anonymous" />
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="brand">
+        <div class="brand-logo maroon-icon" aria-label="Khante Pinte Owner">
+          <i class="fa-solid fa-crown"></i>
+        </div>
+        <div class="brand-meta">
+          <span class="brand-title">KHANTE <span>PINTE</span></span>
+          <span class="brand-sub">Owner Admin App</span>
+        </div>
+      </div>
+
+      <div class="header-right">
+        <span class="promo-pill"><i class="fa-solid fa-shield-halved"></i> Private Admin</span>
+      </div>
+    </div>
+  </header>
+
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <main class="container" style="padding-top: 18px; padding-bottom: 24px;">
+    <div id="ownerPortalContainer">
+      <div class="empty-state"><i class="fa-solid fa-spinner fa-spin"></i>Connecting to Supabase...</div>
+    </div>
+  </main>
+
+  <nav id="ownerBottomNav" class="mobile-bottom-nav hidden" style="grid-template-columns: repeat(5, 1fr);" aria-label="Owner Navigation">
+    <button class="bnav-btn active" data-otab="analytics" onclick="setOwnerTab('analytics')">
+      <i class="fa-solid fa-chart-line"></i>
+      <span>Analytics</span>
+    </button>
+    <button class="bnav-btn" data-otab="orders" onclick="setOwnerTab('orders')">
+      <i class="fa-solid fa-box"></i>
+      <span>Orders</span>
+    </button>
+    <button class="bnav-btn" data-otab="riders" onclick="setOwnerTab('riders')">
+      <i class="fa-solid fa-motorcycle"></i>
+      <span>Riders</span>
+    </button>
+    <button class="bnav-btn" data-otab="self_order" onclick="setOwnerTab('self_order')">
+      <i class="fa-solid fa-plus-circle"></i>
+      <span>Self Order</span>
+    </button>
+    <button class="bnav-btn" data-otab="menu" onclick="setOwnerTab('menu')">
+      <i class="fa-solid fa-utensils"></i>
+      <span>Menu</span>
+    </button>
+  </nav>
+
+  <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.min.js" crossorigin="anonymous"></script>
+  <script defer src="js/supabase-client.js"></script>
+  <script defer src="js/owner.js"></script>
+</body>
+</html>
