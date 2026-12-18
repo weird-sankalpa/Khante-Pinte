@@ -5,7 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#f7f4f0" media="(prefers-color-scheme: light)" />
   <meta name="theme-color" content="#12100f" media="(prefers-color-scheme: dark)" />
-  <script>try{var t=localStorage.getItem('kp_active_theme_v1');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}</script>
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="KP Rider" />
@@ -36,7 +35,10 @@
       </div>
 
       <div class="header-right">
-        <span class="promo-pill"><i class="fa-solid fa-motorcycle"></i> Rider App</span>
+        <button id="themeToggleBtn" class="theme-toggle-btn" onclick="toggleThemeMode()" title="Switch Dark / Light Mode" aria-label="Switch Dark / Light Mode">
+          <i id="themeToggleIcon" class="fa-solid fa-moon"></i>
+        </button>
+        <span class="promo-pill header-role-pill"><i class="fa-solid fa-motorcycle"></i> <span class="role-pill-text">Rider App</span></span>
       </div>
     </div>
   </header>
@@ -49,7 +51,7 @@
     </div>
   </main>
 
-  <nav id="riderBottomNav" class="mobile-bottom-nav hidden" style="grid-template-columns: repeat(3, 1fr);" aria-label="Rider Navigation">
+  <nav id="riderBottomNav" class="mobile-bottom-nav hidden" style="grid-template-columns: repeat(4, 1fr);" aria-label="Rider Navigation">
     <button class="bnav-btn active" data-rtab="parcels" onclick="setRiderTab('parcels')">
       <i class="fa-solid fa-box-open"></i>
       <span>Parcels</span>
@@ -61,6 +63,10 @@
     <button class="bnav-btn" data-rtab="completed" onclick="setRiderTab('completed')">
       <i class="fa-solid fa-circle-check"></i>
       <span>Completed</span>
+    </button>
+    <button class="bnav-btn" data-rtab="payouts" onclick="setRiderTab('payouts')">
+      <i class="fa-solid fa-wallet"></i>
+      <span>Payouts</span>
     </button>
   </nav>
 

@@ -1,5 +1,5 @@
 /* Khante Pinte PWA Service Worker — Fast Cache-First Images, Network-First Pages */
-const CACHE_NAME = 'khante-pinte-v14';
+const CACHE_NAME = 'khante-pinte-v35';
 
 self.addEventListener('install', () => {
   self.skipWaiting();

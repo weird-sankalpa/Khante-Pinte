@@ -6,13 +6,42 @@ const SUPABASE_URL = 'https://edxvoeukhxcnrqqbfmaw.supabase.co';
 const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_QXczNhoh88Cw0WdbYpuvbA_DfdzUKpx';
 const KHANTE_API_URL = `${SUPABASE_URL}/functions/v1/khante-api`;
 
+function getPortalAuthStorageKey() {
+  const path = (window.location.pathname || '').toLowerCase();
+  if (path.includes('owner')) return 'kp_auth_owner_v1';
+  if (path.includes('rider')) return 'kp_auth_rider_v1';
+  return 'kp_auth_customer_v1';
+}
+
+const KP_PORTAL_STORAGE_KEY = getPortalAuthStorageKey();
+
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
   auth: {
+    storageKey: KP_PORTAL_STORAGE_KEY,
     persistSession: true,
     autoRefreshToken: true,
     detectSessionInUrl: true
+  },
+  global: {
+    fetch: (url, opts = {}) => fetch(url, { ...opts, cache: 'no-store' })
   }
 });
+
+const KP_SETTINGS_CHANNEL_NAME = 'kp_store_settings_sync_v1';
+function broadcastStoreSettingsUpdate(settingsObj) {
+  if (!settingsObj || typeof settingsObj !== 'object') return;
+  try {
+    localStorage.setItem('kp_cached_settings_v1', JSON.stringify(settingsObj));
+    localStorage.setItem('kp_settings_sync_ping', String(Date.now()));
+  } catch {}
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const ch = new BroadcastChannel(KP_SETTINGS_CHANNEL_NAME);
+      ch.postMessage({ type: 'store_settings_updated', data: settingsObj });
+      ch.close();
+    }
+  } catch {}
+}
 
 const LOCAL_KEYS = {
   CART: 'kp_cart_prod_v1',
@@ -39,7 +68,10 @@ const CATEGORY_ICONS = {
   burger: 'fa-burger',
   salad: 'fa-leaf',
   sweets: 'fa-cake-candles',
-  beverages: 'fa-bottle-droplet'
+  beverages: 'fa-bottle-droplet',
+  liquors: 'fa-wine-bottle',
+  party: 'fa-champagne-glasses',
+  cigarettes: 'fa-smoking'
 };
 
 const CATEGORY_DEFAULT_IMAGES = {
@@ -52,8 +84,11 @@ const CATEGORY_DEFAULT_IMAGES = {
   pizza: 'assets/menu/pizza.jpg',
   burger: 'assets/menu/burger.jpg',
   salad: 'assets/menu/salad.jpg',
-  sweets: 'assets/menu/sweets.jpg',
-  beverages: 'assets/menu/coke.jpg'
+  sweets: 'assets/menu/cake.jpg',
+  beverages: 'assets/menu/coke.jpg',
+  liquors: 'assets/menu/liquor-default.jpg',
+  party: 'assets/menu/party-default.jpg',
+  cigarettes: 'assets/menu/cigarette-default.jpg'
 };
 
 function resolveMenuImage(item) {
@@ -87,7 +122,7 @@ async function callKhanteApi(payload) {
 }
 
 /* ==========================================================================
-   NEPAL TIME ENGINE (UTC+5:45 • Open 9:00 PM – 3:00 AM NPT)
+   NEPAL TIME ENGINE (UTC+5:45 • Open 9:00 PM – 4:00 AM NPT)
    ========================================================================== */
 function getNepalTimeParts(hoursOverride = 'auto') {
   const nptMs = Date.now() + (5 * 60 + 45) * 60 * 1000;
@@ -96,12 +131,12 @@ function getNepalTimeParts(hoursOverride = 'auto') {
   const minutes = d.getUTCMinutes();
   const seconds = d.getUTCSeconds();
   const pad = n => String(n).padStart(2, '0');
-  const isScheduleOpen = (hours24 >= 21 || hours24 < 3);
+  const isScheduleOpen = (hours24 >= 21 || hours24 < 4);
 
   const nowSec = hours24 * 3600 + minutes * 60 + seconds;
   let diffSec = 0;
   if (isScheduleOpen) {
-    const closeSec = 3 * 3600;
+    const closeSec = 4 * 3600;
     diffSec = hours24 >= 21 ? (24 * 3600 - nowSec) + closeSec : (closeSec - nowSec);
   } else {
     diffSec = (21 * 3600) - nowSec;
@@ -183,6 +218,161 @@ function getOfferPercent(item) {
   return Math.round(((Number(item.price) - Number(item.offer_price)) / Number(item.price)) * 100);
 }
 
+const DEFAULT_REWARD_TIERS = [
+  { name: 'Bronze',    min: 0,   max: 25,  discount_pct: 0,  free_delivery: false, icon: 'fa-medal',         badge_img: 'assets/rewards/bronze.png',    color: '#b45309', perk: 'Starter tier — earn points on every delivered order' },
+  { name: 'Silver',    min: 25,  max: 40,  discount_pct: 3,  free_delivery: false, icon: 'fa-award',         badge_img: 'assets/rewards/silver.png',    color: '#64748b', perk: '3% instant tier discount on orders' },
+  { name: 'Gold',      min: 40,  max: 60,  discount_pct: 5,  free_delivery: false, icon: 'fa-crown',         badge_img: 'assets/rewards/gold.png',      color: '#d97706', perk: '5% instant tier discount on orders' },
+  { name: 'Platinum',  min: 60,  max: 80,  discount_pct: 7,  free_delivery: false, icon: 'fa-shield-halved', badge_img: 'assets/rewards/platinum.png',  color: '#0ea5e9', perk: '7% instant tier discount + priority prep' },
+  { name: 'Diamond',   min: 80,  max: 100, discount_pct: 10, free_delivery: false, icon: 'fa-gem',           badge_img: 'assets/rewards/diamond.png',   color: '#2563eb', perk: '10% instant tier discount on orders' },
+  { name: 'Diamond 2', min: 100, max: 125, discount_pct: 12, free_delivery: false, icon: 'fa-gem',           badge_img: 'assets/rewards/diamond-2.png', color: '#7c3aed', perk: '12% instant tier discount on orders' },
+  { name: 'Diamond 3', min: 125, max: 150, discount_pct: 15, free_delivery: true,  icon: 'fa-trophy',        badge_img: 'assets/rewards/diamond-3.png', color: '#772728', perk: '15% VIP discount + Free Delivery' }
+];
+
+const REWARD_BADGE_BY_NAME = {
+  'bronze':    'assets/rewards/bronze.png',
+  'silver':    'assets/rewards/silver.png',
+  'gold':      'assets/rewards/gold.png',
+  'platinum':  'assets/rewards/platinum.png',
+  'diamond':   'assets/rewards/diamond.png',
+  'diamond 1': 'assets/rewards/diamond.png',
+  'diamond 2': 'assets/rewards/diamond-2.png',
+  'diamond2':  'assets/rewards/diamond-2.png',
+  'diamond 3': 'assets/rewards/diamond-3.png',
+  'diamond3':  'assets/rewards/diamond-3.png'
+};
+
+function getRewardTierBadgeSrc(tierOrName) {
+  if (!tierOrName) return '';
+  if (typeof tierOrName === 'object' && tierOrName.badge_img) return String(tierOrName.badge_img);
+  const rawName = typeof tierOrName === 'string' ? tierOrName : String(tierOrName.name || '');
+  const key = rawName.trim().toLowerCase().replace(/\s+/g, ' ');
+  return REWARD_BADGE_BY_NAME[key] || '';
+}
+
+function renderRewardTierBadge(tier, size = 'md', extraClass = '') {
+  const src = getRewardTierBadgeSrc(tier);
+  const name = escapeHtml(typeof tier === 'string' ? tier : (tier?.name || 'Tier'));
+  if (src) {
+    return `<img src="${escapeHtml(src)}" alt="${name} badge" class="reward-tier-badge-img reward-tier-${size} ${extraClass}" loading="lazy" />`;
+  }
+  const icon = escapeHtml(tier?.icon || 'fa-award');
+  const color = escapeHtml(tier?.color || '#772728');
+  return `<span class="reward-tier-fallback reward-tier-${size} ${extraClass}" style="color:${color};"><i class="fa-solid ${icon}"></i></span>`;
+}
+
+function getRewardConfig(settings) {
+  const s = settings || {};
+  const enabled = s.rewards_enabled !== false;
+  const spendPerPoint = Math.max(1, Number(s.reward_spend_per_point ?? 500));
+  const pointsPerSpend = Math.max(0.01, Number(s.reward_points_per_spend ?? 1));
+  const pointValue = Math.max(0, Number(s.reward_point_value ?? 10));
+  const tiersRaw = Array.isArray(s.reward_tiers) && s.reward_tiers.length > 0 ? s.reward_tiers : DEFAULT_REWARD_TIERS;
+  const tiers = [...tiersRaw]
+    .map((t, i) => ({
+      name: String(t.name || `Tier ${i + 1}`),
+      min: Number(t.min ?? 0),
+      max: Number(t.max ?? 9999),
+      discount_pct: Math.max(0, Math.min(80, Number(t.discount_pct ?? 0))),
+      free_delivery: Boolean(t.free_delivery),
+      icon: String(t.icon || 'fa-award'),
+      badge_img: String(t.badge_img || getRewardTierBadgeSrc(t.name) || ''),
+      color: String(t.color || '#772728'),
+      perk: String(t.perk || (Number(t.discount_pct || 0) > 0 ? `${t.discount_pct}% tier discount` : 'Earn & redeem points'))
+    }))
+    .sort((a, b) => a.min - b.min);
+  return { enabled, spendPerPoint, pointsPerSpend, pointValue, tiers };
+}
+
+// Reward Points: exact proportional calculation across ALL amounts (e.g. Rs. 100 -> 0.2, 500 -> 1, 700 -> 1.4, 900 -> 1.8)
+function calculateRewardPoints(amountRs, settingsOrSpend = 500) {
+  const amt = Math.max(0, Number(amountRs) || 0);
+  if (amt <= 0) return 0;
+  let spendPerPt = 500;
+  let ptsPerSpend = 1;
+  if (typeof settingsOrSpend === 'object' && settingsOrSpend !== null) {
+    const cfg = getRewardConfig(settingsOrSpend);
+    if (!cfg.enabled) return 0;
+    spendPerPt = cfg.spendPerPoint;
+    ptsPerSpend = cfg.pointsPerSpend;
+  } else {
+    spendPerPt = Math.max(1, Number(settingsOrSpend) || 500);
+  }
+  return Math.round(((amt / spendPerPt) * ptsPerSpend) * 100) / 100;
+}
+
+function getCustomerRewardTier(points, settings) {
+  const cfg = getRewardConfig(settings);
+  const pts = Math.max(0, Number(points) || 0);
+  const tiers = cfg.tiers;
+  let currentIdx = 0;
+  for (let i = 0; i < tiers.length; i++) {
+    if (pts >= tiers[i].min) currentIdx = i;
+  }
+  const current = tiers[currentIdx] || tiers[0];
+  const next = tiers[currentIdx + 1] || null;
+  const span = next ? Math.max(1, next.min - current.min) : Math.max(1, current.max - current.min);
+  const progressPct = next
+    ? Math.min(100, Math.max(0, Math.round(((pts - current.min) / span) * 100)))
+    : 100;
+  const ptsToNext = next ? Math.max(0, Math.round((next.min - pts) * 100) / 100) : 0;
+  return { current, next, progressPct, ptsToNext, currentIdx, tiers, cfg };
+}
+
+function formatPoints(pts) {
+  const n = Math.round((Number(pts) || 0) * 100) / 100;
+  return Number.isInteger(n) ? String(n) : n.toFixed(2).replace(/0$/, '');
+}
+
+/* ==========================================================================
+   LIGHT / DARK MODE THEME TOGGLE (Auto OS + Manual Switch)
+   ========================================================================== */
+const THEME_STORAGE_KEY = 'kp_theme_mode_v1';
+
+function getEffectiveTheme() {
+  let saved = '';
+  try { saved = localStorage.getItem(THEME_STORAGE_KEY) || ''; } catch {}
+  if (saved === 'dark' || saved === 'light') return saved;
+  return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+
+function applyThemeMode(mode) {
+  const root = document.documentElement;
+  if (mode === 'dark' || mode === 'light') {
+    root.setAttribute('data-theme', mode);
+    try { localStorage.setItem(THEME_STORAGE_KEY, mode); } catch {}
+  } else {
+    root.removeAttribute('data-theme');
+  }
+  const active = getEffectiveTheme();
+  const iconEl = document.getElementById('themeToggleIcon');
+  const btnEl = document.getElementById('themeToggleBtn');
+  if (iconEl) {
+    iconEl.className = active === 'dark' ? 'fa-solid fa-sun' : 'fa-solid fa-moon';
+  }
+  if (btnEl) {
+    btnEl.title = active === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode';
+    btnEl.setAttribute('aria-label', active === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode');
+  }
+}
+
+function toggleThemeMode() {
+  const next = getEffectiveTheme() === 'dark' ? 'light' : 'dark';
+  applyThemeMode(next);
+}
+
+// Apply saved theme immediately on script parse
+(function () {
+  let saved = '';
+  try { saved = localStorage.getItem(THEME_STORAGE_KEY) || ''; } catch {}
+  applyThemeMode(saved || null);
+})();
+
+document.addEventListener('DOMContentLoaded', () => {
+  let saved = '';
+  try { saved = localStorage.getItem(THEME_STORAGE_KEY) || ''; } catch {}
+  applyThemeMode(saved || null);
+});
+
 function haversineKmClient(lat1, lng1, lat2, lng2) {
   const R = 6371;
   const toRad = d => (d * Math.PI) / 180;
@@ -194,147 +384,132 @@ function haversineKmClient(lat1, lng1, lat2, lng2) {
   return Number((R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))).toFixed(2));
 }
 
-const DEFAULT_COMMISSION_SETTINGS = {
-  short_ride_commission: 75,
-  long_ride_commission: 150,
-  milestone_order_threshold: 312000,
-  milestone_bonus_pct: 2
-};
+function matchDeliveryZoneClient(zones, addressText, landmarkText, lat, lng) {
+  const active = (zones || []).filter(z => z && z.is_active !== false);
+  if (active.length === 0) return null;
 
-/**
- * Returns normalized rider commission & milestone bonus settings from store_settings.
- */
-function getCommissionSettings(settings = {}) {
-  return {
-    shortRate: Number(settings?.short_ride_commission ?? DEFAULT_COMMISSION_SETTINGS.short_ride_commission),
-    longRate: Number(settings?.long_ride_commission ?? DEFAULT_COMMISSION_SETTINGS.long_ride_commission),
-    milestoneThreshold: Number(settings?.milestone_order_threshold ?? DEFAULT_COMMISSION_SETTINGS.milestone_order_threshold),
-    milestoneBonusPct: Number(settings?.milestone_bonus_pct ?? DEFAULT_COMMISSION_SETTINGS.milestone_bonus_pct)
-  };
+  // 1. GPS radius match (closest configured zone center wins)
+  let bestGpsZone = null;
+  let bestGpsDist = Infinity;
+  if (lat !== null && lng !== null && Number.isFinite(Number(lat)) && Number.isFinite(Number(lng))) {
+    const pLat = Number(lat);
+    const pLng = Number(lng);
+    for (const z of active) {
+      const zLat = Number(z.center_lat);
+      const zLng = Number(z.center_lng);
+      const zRad = Number(z.radius_km);
+      if (z.center_lat !== null && z.center_lat !== undefined && z.center_lng !== null && z.center_lng !== undefined && Number.isFinite(zLat) && Number.isFinite(zLng) && zRad > 0) {
+        const d = haversineKmClient(zLat, zLng, pLat, pLng);
+        if (d <= zRad && d < bestGpsDist) {
+          bestGpsDist = d;
+          bestGpsZone = z;
+        }
+      }
+    }
+  }
+  if (bestGpsZone) return bestGpsZone;
+
+  // 2. Location name / keyword match (longest specific match wins)
+  const haystack = `${addressText || ''} ${landmarkText || ''}`.toLowerCase();
+  if (!haystack.trim()) return null;
+
+  let bestTextZone = null;
+  let bestTokenLen = 0;
+  for (const z of active) {
+    const tokens = [
+      String(z.name || '').trim().toLowerCase(),
+      ...String(z.keywords || '').split(',').map(k => k.trim().toLowerCase())
+    ].filter(t => t.length >= 2);
+
+    for (const tok of tokens) {
+      if (haystack.includes(tok) && tok.length > bestTokenLen) {
+        bestTokenLen = tok.length;
+        bestTextZone = z;
+      }
+    }
+  }
+  return bestTextZone;
 }
 
-/**
- * Resolves an order's ride distance category ('short' | 'long').
- */
-function getOrderRideType(order) {
-  const raw = String(order?.ride_type || order?.delivery_ride_type || 'short').toLowerCase();
-  return raw === 'long' ? 'long' : 'short';
-}
+function computeRiderMonthlyPayroll(rider, allOrders) {
+  const cycleStartIso = rider.payroll_cycle_start || rider.created_at || new Date().toISOString();
+  const cycleStartMs = new Date(cycleStartIso).getTime();
+  const nowMs = Date.now();
+  const cycleDays = Math.max(1, Math.ceil((nowMs - cycleStartMs) / 86400000));
 
-/**
- * Computes a rider's monthly payroll across all supported pay types:
- * - 'salary': Fixed monthly salary + customer tips
- * - 'commission': Distance-based Short/Long ride commission + post-milestone % bonus + tips
- * - 'salary_commission': Monthly base salary + sales target % bonus + tips
- */
-function computeRiderMonthlyPayroll(rider, allOrders = [], settings = {}) {
-  const cfg = getCommissionSettings(settings);
-  const now = new Date();
-  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+  // Unpaid running cycle: counts every delivered order not yet settled by a payout.
+  // Never resets blindly on calendar month — only resets when Owner marks the rider PAID!
+  const unpaidDelivered = (allOrders || []).filter(o =>
+    o.rider_id === rider.id &&
+    o.status === 'delivered' &&
+    !o.settled_payout_id
+  );
 
-  const monthDelivered = (allOrders || [])
-    .filter(o =>
-      o.rider_id === rider?.id &&
-      o.status === 'delivered' &&
-      new Date(o.created_at).getTime() >= monthStart
-    )
-    .slice()
-    .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime());
+  const cycleSales = unpaidDelivered.reduce((s, o) => s + Number(o.total || 0), 0);
+  const cycleTips = unpaidDelivered.reduce((s, o) => s + Number(o.rider_tip || 0), 0);
+  const deliveriesCount = unpaidDelivered.length;
 
-  const rawPayType = String(rider?.pay_type || 'salary_commission').toLowerCase();
-  const payType = rawPayType === 'salary'
-    ? 'salary'
-    : (rawPayType === 'commission' ? 'commission' : 'salary_commission');
-
-  const fixedSalary = Number(rider?.fixed_salary ?? rider?.monthly_salary ?? 0);
-  const baseSalary = (payType === 'salary' || payType === 'salary_commission') ? fixedSalary : 0;
-
-  let monthlySales = 0;
-  let monthlyTips = 0;
-  let shortCount = 0;
-  let longCount = 0;
-  let baseCommission = 0;
-  let milestoneBonus = 0;
-  const perOrderBreakdown = {};
-
-  for (const o of monthDelivered) {
-    const orderVal = Number(o.total || 0);
-    const tipVal = Number(o.rider_tip || 0);
-    const rideType = getOrderRideType(o);
-    const rideComm = rideType === 'long' ? cfg.longRate : cfg.shortRate;
-    const bonusEligible = cfg.milestoneThreshold > 0 && monthlySales >= cfg.milestoneThreshold;
-    const bonusAmt = bonusEligible ? Math.round((orderVal * cfg.milestoneBonusPct) / 100) : 0;
-
-    if (rideType === 'long') longCount += 1;
-    else shortCount += 1;
-
-    baseCommission += rideComm;
-    milestoneBonus += bonusAmt;
-    monthlySales += orderVal;
-    monthlyTips += tipVal;
-
-    perOrderBreakdown[o.id] = {
-      rideType,
-      rideComm,
-      bonusEligible,
-      bonusAmt,
-      totalPay: rideComm + bonusAmt
-    };
-  }
-
-  const deliveriesCount = monthDelivered.length;
-
-  let target = cfg.milestoneThreshold;
-  let commRate = cfg.milestoneBonusPct;
-  let unlockedBonus = target > 0 && monthlySales >= target;
-  let commissionBonus = 0;
-  let perDropPay = 0;
-
-  if (payType === 'commission') {
-    perDropPay = baseCommission;
-    commissionBonus = milestoneBonus;
-  } else if (payType === 'salary_commission') {
-    target = Number(rider?.monthly_sales_target ?? 300000);
-    commRate = Number(rider?.commission_rate ?? 2);
-    unlockedBonus = target > 0 && monthlySales >= target;
-    commissionBonus = unlockedBonus ? Math.round((monthlySales * commRate) / 100) : 0;
-  } else {
-    // Fixed salary mode: no commission bonus
-    target = 0;
-    commRate = 0;
-    unlockedBonus = false;
-    commissionBonus = 0;
-  }
-
-  const progressPct = target > 0 ? Math.min(100, Math.round((monthlySales / target) * 100)) : 100;
-  const remainingToTarget = Math.max(0, target - monthlySales);
+  const payType = rider.pay_type || 'salary_commission';
+  const monthlySalary = Math.max(0, Number(rider.monthly_salary || 0));
+  const perDeliveryRate = Math.max(0, Number(rider.per_delivery_rate || 50));
+  const baseSalary = (payType === 'salary' || payType === 'salary_commission') ? monthlySalary : 0;
+  const proratedSalary = baseSalary > 0 ? Math.round((baseSalary / 30) * cycleDays) : 0;
+  const perDropPay = (payType === 'commission') ? deliveriesCount * perDeliveryRate : 0;
+  const target = Math.max(0, Number(rider.monthly_sales_target ?? 300000));
+  const commRate = Math.max(0, Number(rider.commission_rate ?? 2));
+  const unlockedBonus = target > 0 && cycleSales >= target;
+  const commissionBonus = unlockedBonus ? Math.round((cycleSales * commRate) / 100) : 0;
+  const progressPct = target > 0 ? Math.min(100, Math.round((cycleSales / target) * 100)) : 100;
+  const remainingToTarget = Math.max(0, target - cycleSales);
+  const totalPayout = Math.max(0, Math.round(baseSalary + perDropPay + commissionBonus + cycleTips));
 
   return {
     payType,
+    cycleStartIso,
+    cycleDays,
     deliveriesCount,
-    monthlySales,
-    monthlyTips,
-    fixedSalary,
+    monthlyDeliveries: deliveriesCount,
+    monthlySales: cycleSales,
+    cycleSales,
+    monthlyTips: cycleTips,
+    tipsTotal: cycleTips,
     baseSalary,
+    proratedSalary,
+    perDeliveryRate,
     perDropPay,
-    shortCount,
-    longCount,
-    baseCommission,
-    milestoneBonus,
+    dropPay: perDropPay,
     target,
+    targetSales: target,
     commRate,
+    commissionRate: commRate,
     unlockedBonus,
+    targetMet: unlockedBonus,
     commissionBonus,
     progressPct,
     remainingToTarget,
-    totalPayout: baseSalary + perDropPay + commissionBonus + monthlyTips,
-    perOrderBreakdown,
-    cfg
+    totalPayout,
+    lastPaidAt: rider.last_paid_at || null,
+    lastPaidAmount: Number(rider.last_paid_amount || 0)
   };
 }
 
-function calculateRiderPayStats(rider, allOrders = [], settings = {}) {
-  return computeRiderMonthlyPayroll(rider, allOrders, settings);
+function renderReviewStarsHtml(rating) {
+  const r = Math.max(0, Math.min(5, Math.round(Number(rating) || 0)));
+  let html = '<span class="review-stars-inline" aria-label="' + r + ' out of 5 stars">';
+  for (let i = 1; i <= 5; i++) {
+    html += `<i class="${i <= r ? 'fa-solid' : 'fa-regular'} fa-star"></i>`;
+  }
+  html += '</span>';
+  return html;
+}
+
+function formatShortDate(iso) {
+  if (!iso) return '—';
+  try {
+    return new Date(iso).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
+  } catch {
+    return '—';
+  }
 }
 
 function formatRs(num) {
@@ -390,14 +565,51 @@ function normalizeNepalPhoneClient(raw) {
   return '';
 }
 
-function showToast(msg, type = 'info') {
+function showToast(msg, type = 'info', title = '') {
   const container = document.getElementById('toastContainer');
   if (!container) return;
+  const iconMap = {
+    success: 'fa-circle-check',
+    error: 'fa-circle-exclamation',
+    celebrate: 'fa-trophy',
+    offer: 'fa-tag',
+    info: 'fa-circle-info'
+  };
+  const defaultTitles = {
+    success: 'Success',
+    error: 'Notice',
+    celebrate: 'Congratulations!',
+    offer: 'Great Offer!',
+    info: 'Update'
+  };
+  const iconCls = iconMap[type] || iconMap.info;
+  const heading = title || defaultTitles[type] || '';
+
+  // Keep at most 2 visible toasts for a clean, uncluttered view
+  while (container.children.length >= 2) {
+    container.firstElementChild.remove();
+  }
+
   const el = document.createElement('div');
   el.className = `toast ${type}`;
-  el.textContent = msg;
+  el.setAttribute('role', 'status');
+  el.innerHTML = `
+    <span class="toast-icon"><i class="fa-solid ${iconCls}"></i></span>
+    <div class="toast-body">
+      ${heading ? `<div class="toast-title">${escapeHtml(heading)}</div>` : ''}
+      <div class="toast-msg">${escapeHtml(msg)}</div>
+    </div>
+    <button type="button" class="toast-close" aria-label="Dismiss"><i class="fa-solid fa-xmark"></i></button>
+  `;
+  const dismiss = () => {
+    if (el.classList.contains('is-leaving')) return;
+    el.classList.add('is-leaving');
+    setTimeout(() => el.remove(), 220);
+  };
+  el.querySelector('.toast-close')?.addEventListener('click', dismiss);
   container.appendChild(el);
-  setTimeout(() => el.remove(), 3800);
+  requestAnimationFrame(() => el.classList.add('is-visible'));
+  setTimeout(dismiss, type === 'error' ? 4400 : 3600);
 }
 
 function openModal(id) {
@@ -475,168 +687,155 @@ async function startGoogleOAuth(fallbackEmailInputId) {
   }
 }
 
-/* ==========================================================================
-   THEME ENGINE (System Default; Logged-In Light / Dark / System Override)
-   ========================================================================== */
-const ACTIVE_THEME_KEY = 'kp_active_theme_v1';
-let currentThemePref = 'system';
-let activeThemeUserId = null;
-let themeUpdateSeq = 0;
-let pendingThemeWriteUntil = 0;
-
-function normalizeThemePref(val) {
-  return val === 'light' || val === 'dark' ? val : 'system';
-}
-
-function isSystemDarkMode() {
-  return Boolean(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
-}
-
-function getResolvedTheme(pref = currentThemePref) {
-  const normalized = normalizeThemePref(pref);
-  if (normalized === 'light' || normalized === 'dark') return normalized;
-  return isSystemDarkMode() ? 'dark' : 'light';
-}
-
-function getUserThemeStorageKey(userId) {
-  return `kp_theme_pref_v1_${userId}`;
-}
-
-function updateThemeColorMeta(pref) {
-  const lightMeta = document.querySelector('meta[name="theme-color"][media*="light"]');
-  const darkMeta = document.querySelector('meta[name="theme-color"][media*="dark"]');
-  if (!lightMeta || !darkMeta) return;
-  if (pref === 'light') {
-    lightMeta.setAttribute('content', '#f7f4f0');
-    darkMeta.setAttribute('content', '#f7f4f0');
-  } else if (pref === 'dark') {
-    lightMeta.setAttribute('content', '#12100f');
-    darkMeta.setAttribute('content', '#12100f');
-  } else {
-    lightMeta.setAttribute('content', '#f7f4f0');
-    darkMeta.setAttribute('content', '#12100f');
-  }
-}
-
-function updateThemeSwitcherButtons(pref) {
-  document.querySelectorAll('.theme-btn[data-theme-opt]').forEach(btn => {
-    btn.classList.toggle('active', btn.dataset.themeOpt === pref);
-  });
-  const hIcon = document.getElementById('headerThemeIcon');
-  const hBtn = document.getElementById('headerThemeBtn');
-  if (hIcon && hBtn) {
-    const resolved = getResolvedTheme(pref);
-    const isDark = resolved === 'dark';
-    hIcon.className = isDark ? 'fa-solid fa-sun' : 'fa-solid fa-moon';
-    const title = isDark ? 'Switch to Light mode' : 'Switch to Dark mode';
-    hBtn.title = title;
-    hBtn.setAttribute('aria-label', title);
-  }
-}
-
-function applyThemePreference(mode) {
-  const pref = normalizeThemePref(mode);
-  currentThemePref = pref;
-  if (pref === 'light' || pref === 'dark') {
-    document.documentElement.setAttribute('data-theme', pref);
-  } else {
-    document.documentElement.removeAttribute('data-theme');
-  }
-  updateThemeColorMeta(pref);
-  updateThemeSwitcherButtons(pref);
-}
-
-function syncThemeForSession(user) {
-  activeThemeUserId = user?.id || null;
-  if (!user) {
-    pendingThemeWriteUntil = 0;
-    try { localStorage.removeItem(ACTIVE_THEME_KEY); } catch {}
-    applyThemePreference('system');
-    return 'system';
-  }
-  const metaPref = user.user_metadata?.theme_pref;
-  let localPref = null;
-  try { localPref = localStorage.getItem(getUserThemeStorageKey(user.id)); } catch {}
-  const useLocal = Date.now() < pendingThemeWriteUntil && localPref;
-  const pref = normalizeThemePref(useLocal ? localPref : (metaPref || localPref || 'system'));
-  try {
-    localStorage.setItem(getUserThemeStorageKey(user.id), pref);
-    if (pref === 'system') localStorage.removeItem(ACTIVE_THEME_KEY);
-    else localStorage.setItem(ACTIVE_THEME_KEY, pref);
-  } catch {}
-  applyThemePreference(pref);
-  return pref;
-}
-
-async function setUserThemePreference(mode) {
-  let uid = activeThemeUserId;
-  if (!uid) {
-    const { data: { session } } = await sb.auth.getSession();
-    uid = session?.user?.id || null;
-    activeThemeUserId = uid;
-  }
-  if (!uid) {
-    applyThemePreference('system');
-    showToast('Sign in to switch between Dark and Light mode.', 'info');
-    return;
-  }
-  const pref = normalizeThemePref(mode);
-  const seq = ++themeUpdateSeq;
-  pendingThemeWriteUntil = Date.now() + 8000;
-
-  try {
-    localStorage.setItem(getUserThemeStorageKey(uid), pref);
-    if (pref === 'system') localStorage.removeItem(ACTIVE_THEME_KEY);
-    else localStorage.setItem(ACTIVE_THEME_KEY, pref);
-  } catch {}
-
-  applyThemePreference(pref);
-  if (typeof window.onThemePrefChanged === 'function') window.onThemePrefChanged(pref);
-
-  const labels = { system: 'System theme', light: 'Light mode', dark: 'Dark mode' };
-  showToast(`Switched to ${labels[pref]}.`, 'success');
-
-  try {
-    const { data } = await sb.auth.updateUser({ data: { theme_pref: pref } });
-    if (seq === themeUpdateSeq && data?.user?.user_metadata?.theme_pref === pref) {
-      pendingThemeWriteUntil = 0;
-    }
-  } catch {}
-}
-
-function cycleUserThemePreference() {
-  const next = getResolvedTheme(currentThemePref) === 'dark' ? 'light' : 'dark';
-  setUserThemePreference(next);
-}
-
-function renderThemeSwitcherHtml(compact = false) {
-  const opts = [
-    { key: 'system', label: 'System', icon: 'fa-circle-half-stroke' },
-    { key: 'light', label: 'Light', icon: 'fa-sun' },
-    { key: 'dark', label: 'Dark', icon: 'fa-moon' }
-  ];
-  return `
-    <div class="theme-switcher" role="group" aria-label="Theme preference">
-      ${opts.map(o => `
-        <button type="button" class="theme-btn ${currentThemePref === o.key ? 'active' : ''}" data-theme-opt="${o.key}" onclick="setUserThemePreference('${o.key}')" title="${o.label} theme">
-          <i class="fa-solid ${o.icon}"></i>${compact ? '' : `<span>${o.label}</span>`}
-        </button>
-      `).join('')}
-    </div>
-  `;
-}
-
-if (window.matchMedia) {
-  try {
-    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
-      if (currentThemePref === 'system') updateThemeSwitcherButtons('system');
-    });
-  } catch {}
-}
-
 // Register PWA service worker for Android / iPhone installable app support
 if ('serviceWorker' in navigator && (window.location.protocol === 'https:' || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   });
+}
+
+/* ==========================================================================
+   FORGOT PASSWORD (shared by Customer + Owner)
+   Step 1: enter Email OR Phone number -> if registered, a 6-digit OTP is emailed
+   Step 2: enter OTP + new password + confirm -> password is changed & user is signed in
+   ========================================================================== */
+const KP_RESET_API = `${SUPABASE_URL}/functions/v1/khante-reset`;
+let kpResetIdentifier = '';
+
+async function kpResetApi(payload) {
+  const res = await fetch(KP_RESET_API, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', apikey: SUPABASE_PUBLISHABLE_KEY },
+    body: JSON.stringify(payload)
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  return data;
+}
+
+function kpEnsureResetModal() {
+  let m = document.getElementById('kpResetModal');
+  if (m) return m;
+  m = document.createElement('div');
+  m.id = 'kpResetModal';
+  m.className = 'modal-backdrop';
+  m.setAttribute('onclick', "if(event.target===this) closeKpResetModal()");
+  m.innerHTML = `
+    <div class="modal-sheet" style="max-width:430px;">
+      <div class="sheet-handle"></div>
+      <div class="modal-head">
+        <h3 class="modal-title"><i class="fa-solid fa-key"></i> FORGOT PASSWORD</h3>
+        <button class="close-btn" type="button" onclick="closeKpResetModal()" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+
+      <form id="kpResetStep1" class="form-grid" onsubmit="kpSubmitResetRequest(event)">
+        <div class="note-box"><i class="fa-solid fa-circle-info"></i> Enter your registered email or phone number. We will send a 6-digit OTP to your account email.</div>
+        <div class="form-group">
+          <label class="form-label">Email or Phone Number <span class="req">*</span></label>
+          <input type="text" id="kpResetIdentifier" class="form-input" placeholder="name@gmail.com or 98XXXXXXXX" autocomplete="username" required />
+        </div>
+        <button type="submit" id="kpResetSendBtn" class="btn btn-primary btn-block">
+          <i class="fa-solid fa-paper-plane"></i> Send OTP
+        </button>
+      </form>
+
+      <form id="kpResetStep2" class="form-grid hidden" onsubmit="kpSubmitResetVerify(event)">
+        <div class="note-box"><i class="fa-solid fa-envelope-circle-check"></i> OTP sent to <strong id="kpResetSentTo"></strong>. Enter it below and choose a new password.</div>
+        <div class="form-group">
+          <label class="form-label">6-digit OTP <span class="req">*</span></label>
+          <input type="text" id="kpResetCode" class="form-input" placeholder="6-digit OTP" inputmode="numeric" maxlength="8" autocomplete="one-time-code" required />
+        </div>
+        <div class="form-group">
+          <label class="form-label">New Password <span class="req">*</span></label>
+          <input type="password" id="kpResetNew1" class="form-input" placeholder="Minimum 6 characters" minlength="6" autocomplete="new-password" required />
+        </div>
+        <div class="form-group">
+          <label class="form-label">Confirm New Password <span class="req">*</span></label>
+          <input type="password" id="kpResetNew2" class="form-input" placeholder="Re-enter new password" minlength="6" autocomplete="new-password" required />
+        </div>
+        <button type="submit" id="kpResetVerifyBtn" class="btn btn-primary btn-block">
+          <i class="fa-solid fa-check"></i> Change Password
+        </button>
+        <div style="display:flex; gap:8px;">
+          <button type="button" class="btn btn-ghost btn-sm btn-block" onclick="kpResendResetOtp()"><i class="fa-solid fa-rotate-right"></i> Resend OTP</button>
+          <button type="button" class="btn btn-ghost btn-sm btn-block" onclick="kpShowResetStep(1)"><i class="fa-solid fa-pen"></i> Change</button>
+        </div>
+      </form>
+    </div>`;
+  document.body.appendChild(m);
+  return m;
+}
+
+function kpShowResetStep(step) {
+  kpEnsureResetModal();
+  document.getElementById('kpResetStep1')?.classList.toggle('hidden', step !== 1);
+  document.getElementById('kpResetStep2')?.classList.toggle('hidden', step !== 2);
+}
+
+function openForgotPasswordModal(prefill) {
+  kpEnsureResetModal();
+  kpShowResetStep(1);
+  const el = document.getElementById('kpResetIdentifier');
+  const pre = String(prefill || '').trim();
+  if (el && pre) el.value = pre;
+  openModal('kpResetModal');
+}
+
+function closeKpResetModal() { closeModal('kpResetModal'); }
+
+async function kpSendResetOtp(identifier, btn, idleHtml) {
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner-inline"></span> Sending OTP...'; }
+  try {
+    const res = await kpResetApi({ action: 'request_reset', identifier });
+    kpResetIdentifier = identifier;
+    document.getElementById('kpResetSentTo').textContent = res.masked_email || 'your email';
+    kpShowResetStep(2);
+    showToast('OTP sent. Check your email inbox (and spam).', 'success');
+  } catch (err) {
+    showToast(err.message || 'Could not send OTP.', 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.innerHTML = idleHtml; }
+  }
+}
+
+function kpSubmitResetRequest(e) {
+  e.preventDefault();
+  const identifier = document.getElementById('kpResetIdentifier').value.trim();
+  if (!identifier) return showToast('Enter your email or phone number.', 'error');
+  kpSendResetOtp(identifier, document.getElementById('kpResetSendBtn'), '<i class="fa-solid fa-paper-plane"></i> Send OTP');
+}
+
+function kpResendResetOtp() {
+  if (!kpResetIdentifier) return kpShowResetStep(1);
+  kpSendResetOtp(kpResetIdentifier, null, '');
+}
+
+async function kpSubmitResetVerify(e) {
+  e.preventDefault();
+  const token = document.getElementById('kpResetCode').value.trim();
+  const p1 = document.getElementById('kpResetNew1').value;
+  const p2 = document.getElementById('kpResetNew2').value;
+  if (token.length < 6) return showToast('Enter the 6-digit OTP from your email.', 'error');
+  if (p1.length < 6) return showToast('Password must be at least 6 characters.', 'error');
+  if (p1 !== p2) return showToast('New password and confirm password do not match.', 'error');
+
+  const btn = document.getElementById('kpResetVerifyBtn');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner-inline"></span> Changing...';
+  try {
+    const res = await kpResetApi({ action: 'verify_reset', identifier: kpResetIdentifier, token, new_password: p1 });
+    if (res.session?.access_token && res.session?.refresh_token) {
+      await sb.auth.setSession({ access_token: res.session.access_token, refresh_token: res.session.refresh_token });
+      showToast('Password changed. You are signed in.', 'success');
+    } else {
+      showToast('Password changed. Please sign in with your new password.', 'success');
+    }
+    closeKpResetModal();
+    closeModal('authModal');
+  } catch (err) {
+    showToast(err.message || 'Could not change password.', 'error');
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = '<i class="fa-solid fa-check"></i> Change Password';
+  }
 }

@@ -8,20 +8,8 @@ let currentUser = null;
 let riderProfile = null;
 let riderErrorMsg = '';
 let assignedOrders = [];
+let riderPayouts = [];
 let menuItems = [];
-let storeSettings = {
-  hours_override: 'auto',
-  delivery_fee: 150,
-  short_delivery_fee: 50,
-  long_delivery_fee: 150,
-  short_ride_km: 3,
-  kitchen_lat: 26.5294,
-  kitchen_lng: 87.2799,
-  short_ride_commission: 75,
-  long_ride_commission: 150,
-  milestone_order_threshold: 312000,
-  milestone_bonus_pct: 2
-};
 let riderTab = 'parcels';
 let riderSelfCart = {};
 let riderAuthMode = 'password'; // 'password' | 'otp'
@@ -29,7 +17,6 @@ let pendingRiderOtpEmail = '';
 
 async function initRiderAuth(session) {
   currentUser = session?.user || null;
-  syncThemeForSession(currentUser);
   riderProfile = null;
   riderErrorMsg = '';
 
@@ -55,17 +42,17 @@ async function initRiderAuth(session) {
 
 async function loadRiderData() {
   if (!riderProfile) return;
-  const [ordRes, menuRes, rRes, cfgRes] = await Promise.all([
-    sb.from('orders').select('*').eq('rider_id', riderProfile.id).order('created_at', { ascending: false }).limit(500),
+  const [ordRes, menuRes, rRes, payRes] = await Promise.all([
+    sb.from('orders').select('*').eq('rider_id', riderProfile.id).order('created_at', { ascending: false }).limit(200),
     sb.from('menu_items').select('*').eq('available', true).order('sort_order', { ascending: true }),
     sb.from('riders').select('*').eq('id', riderProfile.id).maybeSingle(),
-    sb.from('store_settings').select('*').eq('id', 1).maybeSingle()
+    sb.from('rider_payouts').select('*').eq('rider_id', riderProfile.id).order('paid_at', { ascending: false }).limit(30)
   ]);
 
   if (ordRes.data) assignedOrders = ordRes.data;
   if (menuRes.data) menuItems = menuRes.data;
   if (rRes.data) riderProfile = rRes.data;
-  if (cfgRes.data) storeSettings = { ...storeSettings, ...cfgRes.data };
+  if (payRes.data) riderPayouts = payRes.data;
 }
 
 let riderRealtimeSubscribed = false;
@@ -77,13 +64,16 @@ function setupRiderRealtime() {
       await loadRiderData();
       renderRiderPortal();
     })
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'riders', filter: `id=eq.${riderProfile.id}` }, async () => {
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'riders' }, async () => {
       await loadRiderData();
       renderRiderPortal();
     })
-    .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'store_settings' }, async () => {
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'rider_payouts' }, async (payload) => {
       await loadRiderData();
       renderRiderPortal();
+      if (payload?.eventType === 'INSERT' && payload?.new?.rider_id === riderProfile?.id) {
+        showToast(`Payout of ${formatRs(payload.new.total_paid)} settled! New salary cycle started.`, 'success', 'Marked Paid');
+      }
     })
     .subscribe();
 }
@@ -240,14 +230,15 @@ function renderRiderPortal() {
 
   const assignedActive = assignedOrders.filter(o => !['delivered', 'cancelled'].includes(o.status));
   const assignedDone = assignedOrders.filter(o => o.status === 'delivered');
-  const pay = computeRiderMonthlyPayroll(riderProfile, assignedOrders, storeSettings);
-  const cfg = pay.cfg;
+  const pay = computeRiderMonthlyPayroll(riderProfile, assignedOrders);
   const payLabelMap = {
-    salary: 'Fixed Salary',
+    salary: 'Salary Based',
     commission: 'Commission Based',
     salary_commission: 'Salary + Commission'
   };
   const payLabel = payLabelMap[pay.payType] || 'Salary + Commission';
+  const remainingSales = Math.max(0, pay.targetSales - pay.monthlySales);
+  const riderRatingVal = Number(riderProfile.rating || 0);
 
   wrap.innerHTML = `
     <div class="panel">
@@ -255,18 +246,15 @@ function renderRiderPortal() {
         <div style="display:flex; align-items:center; gap:10px;">
           <div class="avatar-circle" style="width:42px; height:42px;"><i class="fa-solid fa-motorcycle"></i></div>
           <div>
-            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-              <h2 class="panel-title">${escapeHtml(riderProfile.full_name)}</h2>
+            <h2 class="panel-title">
+              ${escapeHtml(riderProfile.full_name)}
               <span class="pay-type-pill">${payLabel}</span>
-              ${pay.payType !== 'salary' && pay.unlockedBonus ? `
-                <span class="verify-badge ok"><i class="fa-solid fa-award"></i> +${pay.commRate}% Bonus Active</span>
-              ` : ''}
-            </div>
+              ${riderRatingVal > 0 ? `<span class="rider-rating-badge"><i class="fa-solid fa-star"></i> ${riderRatingVal.toFixed(1)}</span>` : ''}
+            </h2>
             <p class="panel-sub">${escapeHtml(riderProfile.vehicle)} • ${escapeHtml(riderProfile.phone)} • ${escapeHtml(riderProfile.zone)}</p>
           </div>
         </div>
-        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-          ${renderThemeSwitcherHtml(false)}
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
           <button class="btn btn-sm ${riderProfile.is_online ? 'btn-success' : 'btn-danger'}" onclick="toggleMyOnline()">
             <i class="fa-solid fa-circle"></i> ${riderProfile.is_online ? 'Online' : 'Offline'}
           </button>
@@ -276,56 +264,80 @@ function renderRiderPortal() {
 
       <div class="kpi-grid">
         <div class="kpi-box"><div class="kpi-label">Active Parcels</div><div class="kpi-val">${assignedActive.length}</div></div>
-        <div class="kpi-box"><div class="kpi-label">This Month Drops</div><div class="kpi-val">${pay.deliveriesCount}</div></div>
-        <div class="kpi-box"><div class="kpi-label">Customer Tips</div><div class="kpi-val" style="color:var(--open-text);">${formatRs(pay.monthlyTips)}</div></div>
-        <div class="kpi-box"><div class="kpi-label">${pay.payType === 'salary' ? 'Monthly Payout' : 'Est. Month Payout'}</div><div class="kpi-val">${formatRs(pay.totalPayout)}</div></div>
+        <div class="kpi-box"><div class="kpi-label">Unpaid Cycle Drops</div><div class="kpi-val">${pay.monthlyDeliveries}</div></div>
+        <div class="kpi-box"><div class="kpi-label">Cycle Tips (100%)</div><div class="kpi-val" style="color:var(--open-text);">${formatRs(pay.tipsTotal)}</div></div>
+        <div class="kpi-box"><div class="kpi-label">Payable Now</div><div class="kpi-val" style="color:var(--crimson);">${formatRs(pay.totalPayout)}</div></div>
       </div>
 
-      <!-- MONTHLY PAYROLL & COMMISSION / MILESTONE TRACKER -->
-      <div style="background:var(--bg); border:1px solid var(--border); border-radius:var(--radius-md); padding:14px; margin-bottom:16px;">
-        ${pay.payType === 'salary' ? `
-          <div style="display:flex; flex-wrap:wrap; gap:12px; font-size:0.82rem; color:var(--text-secondary);">
-            <span><strong>Pay Plan — Fixed Monthly Salary:</strong> <strong style="color:var(--crimson);">${formatRs(pay.fixedSalary)}/month</strong></span>
-            <span>This Month Order Vol: <strong>${formatRs(pay.monthlySales)}</strong></span>
-            <span>Tips (100%): <strong style="color:var(--open-text);">${formatRs(pay.monthlyTips)}</strong></span>
-            <span>Total Payout: <strong style="color:var(--crimson);">${formatRs(pay.totalPayout)}</strong></span>
-          </div>
-        ` : `
-          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
-            <strong style="font-size:0.86rem;">
-              <i class="fa-solid fa-award" style="color:var(--crimson);"></i>
-              ${pay.payType === 'commission'
-                ? `${formatRs(pay.target)} Milestone (+${pay.commRate}% per order after)`
-                : `Monthly Sales &amp; ${pay.commRate}% Commission Target`
-              }
+      <!-- CURRENT UNPAID SALARY & COMMISSION JOURNEY -->
+      <div class="payroll-cycle-box" style="margin-bottom:16px;">
+        <div class="payroll-cycle-head">
+          <span class="payroll-cycle-tag">
+            <i class="fa-solid fa-calendar-check"></i> Current Unpaid Cycle • Since ${formatShortDate(pay.cycleStartIso)} (${pay.cycleDays}d)
+          </span>
+          <span class="payroll-last-paid">
+            ${pay.lastPaidAt
+              ? `Last Paid: ${formatShortDate(pay.lastPaidAt)} (${formatRs(pay.lastPaidAmount)})`
+              : 'Not paid yet — counting all deliveries until settled'}
+          </span>
+        </div>
+
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
+          <strong style="font-size:0.84rem;"><i class="fa-solid fa-award" style="color:var(--crimson);"></i> Cycle Sales &amp; ${pay.commissionRate}% Target Bonus</strong>
+          <span style="font-size:0.78rem; font-weight:700; color:${pay.targetMet ? 'var(--open-text)' : 'var(--text-secondary)'};">
+            ${formatRs(pay.monthlySales)} / ${formatRs(pay.targetSales)} (${pay.progressPct}%)
+          </span>
+        </div>
+        <div style="height:8px; background:var(--border); border-radius:99px; overflow:hidden; margin-bottom:10px;">
+          <div style="height:100%; width:${pay.progressPct}%; background:${pay.targetMet ? 'var(--open)' : 'var(--crimson)'}; transition:width 0.3s ease;"></div>
+        </div>
+
+        <div class="payroll-breakdown-grid">
+          ${pay.baseSalary > 0 ? `
+            <div class="payroll-metric">
+              <span>Base Salary</span>
+              <strong>${formatRs(pay.baseSalary)}</strong>
+            </div>
+          ` : ''}
+          ${(pay.payType === 'commission' || pay.dropPay > 0) ? `
+            <div class="payroll-metric">
+              <span>Drop Pay (${pay.monthlyDeliveries} × Rs. ${pay.perDeliveryRate})</span>
+              <strong>${formatRs(pay.dropPay)}</strong>
+            </div>
+          ` : ''}
+          <div class="payroll-metric">
+            <span>${pay.commissionRate}% Bonus</span>
+            <strong style="color:${pay.targetMet ? 'var(--open-text)' : 'var(--text-muted)'};">
+              ${pay.targetMet ? `${formatRs(pay.commissionBonus)} Unlocked` : `${formatRs(remainingSales)} left`}
             </strong>
-            <span style="font-size:0.78rem; font-weight:700; color:${pay.unlockedBonus ? 'var(--open-text)' : 'var(--text-secondary)'};">
-              ${formatRs(pay.monthlySales)} / ${formatRs(pay.target)} (${pay.progressPct}%)
-            </span>
           </div>
-          <div style="height:8px; background:var(--border); border-radius:99px; overflow:hidden; margin-bottom:8px;">
-            <div style="height:100%; width:${pay.progressPct}%; background:${pay.unlockedBonus ? 'var(--open)' : 'var(--crimson)'}; transition:width 0.3s ease;"></div>
+          <div class="payroll-metric">
+            <span>Tips (100%)</span>
+            <strong style="color:var(--open-text);">${formatRs(pay.tipsTotal)}</strong>
           </div>
-          <div style="display:flex; flex-wrap:wrap; gap:12px; font-size:0.78rem; color:var(--text-secondary);">
-            ${pay.baseSalary > 0 ? `<span>Base Salary: <strong>${formatRs(pay.baseSalary)}</strong></span>` : ''}
-            ${pay.payType === 'commission' ? `<span>Short Ride <strong>${formatRs(cfg.shortRate)}</strong> (${pay.shortCount}) • Long Ride <strong>${formatRs(cfg.longRate)}</strong> (${pay.longCount}): <strong>${formatRs(pay.baseCommission)}</strong></span>` : ''}
-            <span>${pay.commRate}% Bonus: <strong style="color:${pay.unlockedBonus ? 'var(--open-text)' : 'var(--text-muted)'};">${pay.unlockedBonus ? `${formatRs(pay.commissionBonus)} UNLOCKED` : `Locked (${formatRs(pay.remainingToTarget)} to go)`}</strong></span>
-            <span>Tips (100%): <strong style="color:var(--open-text);">${formatRs(pay.monthlyTips)}</strong></span>
+          <div class="payroll-metric highlight">
+            <span>Total Payable</span>
+            <strong>${formatRs(pay.totalPayout)}</strong>
           </div>
-        `}
+        </div>
+
+        <div style="font-size:0.74rem; color:var(--text-muted); margin-top:8px;">
+          <i class="fa-solid fa-circle-info"></i> Your deliveries and earnings keep counting continuously until the Owner marks you <strong>Paid</strong>, then a fresh cycle starts from 0.
+        </div>
       </div>
 
       <div class="tabs-bar">
         <button class="tab-btn ${riderTab === 'parcels' ? 'active' : ''}" onclick="setRiderTab('parcels')"><i class="fa-solid fa-box-open"></i> Assigned (${assignedActive.length})</button>
-        <button class="tab-btn ${riderTab === 'self_order' ? 'active' : ''}" onclick="setRiderTab('self_order')"><i class="fa-solid fa-utensils"></i> Rider Self Order</button>
+        <button class="tab-btn ${riderTab === 'self_order' ? 'active' : ''}" onclick="setRiderTab('self_order')"><i class="fa-solid fa-utensils"></i> Self Order</button>
         <button class="tab-btn ${riderTab === 'completed' ? 'active' : ''}" onclick="setRiderTab('completed')"><i class="fa-solid fa-circle-check"></i> Completed (${assignedDone.length})</button>
+        <button class="tab-btn ${riderTab === 'payouts' ? 'active' : ''}" onclick="setRiderTab('payouts')"><i class="fa-solid fa-wallet"></i> Payouts (${riderPayouts.length})</button>
       </div>
 
       <div id="riderTabBody"></div>
     </div>
   `;
 
-  renderRiderTabBody(assignedActive, assignedDone, pay);
+  renderRiderTabBody(assignedActive, assignedDone);
 }
 
 function setRiderTab(tab) {
@@ -333,10 +345,9 @@ function setRiderTab(tab) {
   renderRiderPortal();
 }
 
-function renderRiderTabBody(assignedActive, assignedDone, pay) {
+function renderRiderTabBody(assignedActive, assignedDone) {
   const body = document.getElementById('riderTabBody');
   if (!body) return;
-  const cfg = pay?.cfg || getCommissionSettings(storeSettings);
 
   if (riderTab === 'parcels') {
     if (assignedActive.length === 0) {
@@ -344,20 +355,14 @@ function renderRiderTabBody(assignedActive, assignedDone, pay) {
       return;
     }
 
-    body.innerHTML = assignedActive.map(o => {
-      const rideType = getOrderRideType(o);
-      const rideRate = rideType === 'long' ? cfg.longRate : cfg.shortRate;
-      const bonusEst = (pay.payType === 'commission' && pay.unlockedBonus)
-        ? Math.round((Number(o.total || 0) * cfg.milestoneBonusPct) / 100)
-        : 0;
-      return `
+    body.innerHTML = assignedActive.map(o => `
       <div class="order-card">
         <div class="order-head">
-          <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+          <div>
             <strong style="color:var(--crimson);">${escapeHtml(o.order_code)}</strong>
-            <span class="status-pill status-${o.status}">${o.status.replace(/_/g, ' ')}</span>
-            <span class="origin-tag">${rideType === 'long' ? 'Long Ride' : 'Short Ride'}${pay.payType === 'commission' ? ` • ${formatRs(rideRate)}${bonusEst > 0 ? ` + ${formatRs(bonusEst)} (${cfg.milestoneBonusPct}%)` : ''}` : ''}</span>
-            ${Number(o.rider_tip || 0) > 0 ? `<span class="offer-pill"><i class="fa-solid fa-heart"></i> Tip ${formatRs(o.rider_tip)}</span>` : ''}
+            <span class="status-pill status-${o.status}" style="margin-left:6px;">${o.status.replace(/_/g, ' ')}</span>
+            ${o.delivery_ride_type ? `<span class="origin-tag" style="margin-left:6px;">${o.delivery_ride_type === 'short' ? 'Short Ride' : o.delivery_ride_type === 'pickup' ? 'Pickup' : 'Long Ride'}</span>` : ''}
+            ${Number(o.rider_tip || 0) > 0 ? `<span class="offer-pill" style="margin-left:6px;"><i class="fa-solid fa-heart"></i> Tip ${formatRs(o.rider_tip)}</span>` : ''}
           </div>
           <strong style="font-size:0.84rem; color:${o.payment_paid ? 'var(--open-text)' : 'var(--amber)'};">
             ${o.payment_paid ? `PAID (${escapeHtml(o.payment_detail)})` : `COLLECT ${formatRs(o.total)} COD`}
@@ -389,8 +394,7 @@ function renderRiderTabBody(assignedActive, assignedDone, pay) {
           }
         </div>
       </div>
-    `;
-    }).join('');
+    `).join('');
   } else if (riderTab === 'self_order') {
     const subtotal = calcRiderSelfTotal();
     body.innerHTML = `
@@ -466,23 +470,63 @@ function renderRiderTabBody(assignedActive, assignedDone, pay) {
       return;
     }
     body.innerHTML = assignedDone.map(o => {
-      const br = pay?.perOrderBreakdown?.[o.id];
-      const commText = pay.payType === 'commission' && br
-        ? ` • ${br.rideType === 'long' ? 'Long' : 'Short'}: ${formatRs(br.rideComm)}${br.bonusAmt > 0 ? ` + ${formatRs(br.bonusAmt)} (${cfg.milestoneBonusPct}%)` : ''}`
-        : '';
+      const tags = Array.isArray(o.review_tags) ? o.review_tags : [];
       return `
+        <div class="order-card">
+          <div class="order-head">
+            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+              <strong>${escapeHtml(o.order_code)} • ${escapeHtml(o.customer_name)}</strong>
+              ${o.settled_payout_id
+                ? `<span class="origin-tag" style="background:var(--open-bg); color:var(--open-text); border-color:transparent;"><i class="fa-solid fa-check"></i> Paid</span>`
+                : `<span class="origin-tag"><i class="fa-regular fa-clock"></i> Current Cycle</span>`
+              }
+            </div>
+            <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+              ${Number(o.rider_tip || 0) > 0 ? `<span class="offer-pill">Tip ${formatRs(o.rider_tip)}</span>` : ''}
+              <span class="status-pill status-delivered">Delivered • ${formatRs(o.total)}</span>
+            </div>
+          </div>
+          <div style="font-size:0.78rem; color:var(--text-muted);">${escapeHtml(o.location_address)} • ${formatOrderTime(o.created_at)}</div>
+          ${o.review_rating ? `
+            <div class="order-review-summary">
+              <div class="order-review-summary-top">
+                ${renderReviewStarsHtml(o.review_rating)}
+                <span class="review-score-text">${Number(o.review_rating)}/5 Customer Review</span>
+              </div>
+              ${tags.length ? `<div class="review-tags-row">${tags.map(t => `<span class="review-tag-pill">${escapeHtml(t)}</span>`).join('')}</div>` : ''}
+              ${o.review_note ? `<p class="review-note-quote">“${escapeHtml(o.review_note)}”</p>` : ''}
+            </div>
+          ` : ''}
+        </div>
+      `;
+    }).join('');
+  } else if (riderTab === 'payouts') {
+    if (riderPayouts.length === 0) {
+      body.innerHTML = `<div class="empty-state"><i class="fa-solid fa-wallet"></i>No settled payouts yet. Your current cycle earnings will appear here once marked Paid by the Owner.</div>`;
+      return;
+    }
+    body.innerHTML = riderPayouts.map(p => `
       <div class="order-card">
         <div class="order-head">
-          <strong>${escapeHtml(o.order_code)} • ${escapeHtml(o.customer_name)}</strong>
-          <div style="display:flex; gap:6px; align-items:center;">
-            ${Number(o.rider_tip || 0) > 0 ? `<span class="offer-pill">Tip ${formatRs(o.rider_tip)}</span>` : ''}
-            <span class="status-pill status-delivered">Delivered • ${formatRs(o.total)}${escapeHtml(commText)}</span>
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <strong style="font-size:0.96rem; color:var(--open-text);">${formatRs(p.total_paid)}</strong>
+            <span class="status-pill status-delivered"><i class="fa-solid fa-circle-check"></i> PAID</span>
+            <span class="origin-tag">${p.deliveries_count} drops</span>
           </div>
+          <span style="font-size:0.76rem; color:var(--text-muted);">${formatOrderTime(p.paid_at)}</span>
         </div>
-        <div style="font-size:0.78rem; color:var(--text-muted);">${escapeHtml(o.location_address)} • ${formatOrderTime(o.created_at)}</div>
+        <div style="font-size:0.78rem; color:var(--text-secondary); margin-top:4px;">
+          Cycle: <strong>${formatShortDate(p.cycle_start)}</strong> – <strong>${formatShortDate(p.cycle_end)}</strong> • Sales: <strong>${formatRs(p.cycle_sales)}</strong>
+        </div>
+        <div style="display:flex; flex-wrap:wrap; gap:10px; font-size:0.75rem; color:var(--text-muted); margin-top:6px;">
+          ${Number(p.base_salary || 0) > 0 ? `<span>Base: <strong>${formatRs(p.base_salary)}</strong></span>` : ''}
+          ${Number(p.drop_pay || 0) > 0 ? `<span>Drop Pay: <strong>${formatRs(p.drop_pay)}</strong></span>` : ''}
+          ${Number(p.commission_bonus || 0) > 0 ? `<span>Bonus: <strong>${formatRs(p.commission_bonus)}</strong></span>` : ''}
+          ${Number(p.tips_total || 0) > 0 ? `<span>Tips: <strong>${formatRs(p.tips_total)}</strong></span>` : ''}
+        </div>
+        ${p.note ? `<div class="note-box" style="margin-top:8px;"><strong>Owner Note:</strong> ${escapeHtml(p.note)}</div>` : ''}
       </div>
-    `;
-    }).join('');
+    `).join('');
   }
 }
 
@@ -498,13 +542,13 @@ async function toggleMyOnline() {
 async function riderUpdateStatus(orderId, newStatus) {
   const patch = { status: newStatus, updated_at: new Date().toISOString() };
   if (newStatus === 'out_for_delivery') patch.eta = '10–15 mins';
-  if (newStatus === 'delivered') { patch.eta = 'Delivered'; patch.payment_paid = true; }
+  if (newStatus === 'delivered') { patch.eta = 'Delivered'; patch.payment_paid = true; patch.payment_status = 'verified'; }
 
   const { error } = await sb.from('orders').update(patch).eq('id', orderId);
   if (error) return showToast(error.message, 'error');
 
-  if (newStatus === 'delivered' && riderProfile) {
-    await sb.from('riders').update({ completed_trips: (riderProfile.completed_trips || 0) + 1 }).eq('id', riderProfile.id);
+  if (newStatus === 'delivered') {
+    await callKhanteApi({ action: 'award_order_reward_points', order_id: orderId }).catch(() => {});
   }
   await loadRiderData();
   renderRiderPortal();
@@ -545,7 +589,7 @@ async function submitRiderSelfOrder(e) {
   const payMethod = document.getElementById('riderSelfPay').value;
   const orderCode = `KP-${Math.floor(1000 + Math.random() * 9000)}`;
 
-  const orderRow = {
+  const { error } = await sb.from('orders').insert({
     order_code: orderCode,
     user_id: currentUser.id,
     source: 'rider_self',
@@ -554,8 +598,8 @@ async function submitRiderSelfOrder(e) {
     customer_phone: riderProfile.phone,
     is_guest: false,
     location_address: document.getElementById('riderSelfAddress').value.trim(),
-    lat: Number(storeSettings.kitchen_lat ?? 26.5294),
-    lng: Number(storeSettings.kitchen_lng ?? 87.2799),
+    lat: 27.7172,
+    lng: 85.3240,
     landmark: '',
     location_note: document.getElementById('riderSelfNote').value.trim(),
     payment_method: payMethod,
@@ -564,22 +608,13 @@ async function submitRiderSelfOrder(e) {
     items,
     subtotal,
     delivery_fee: 0,
-    delivery_ride_type: 'short',
-    ride_type: 'short',
     discount: 0,
-    rider_tip: 0,
     total: subtotal,
     status: 'assigned',
     rider_id: riderProfile.id,
     eta: '20 mins',
     is_preorder: false
-  };
-
-  let { error } = await sb.from('orders').insert(orderRow);
-  if (error && error.message?.includes('ride_type')) {
-    delete orderRow.ride_type;
-    ({ error } = await sb.from('orders').insert(orderRow));
-  }
+  });
 
   if (error) return showToast(error.message, 'error');
   riderSelfCart = {};
@@ -592,12 +627,7 @@ async function submitRiderSelfOrder(e) {
 document.addEventListener('DOMContentLoaded', async () => {
   const { data: { session } } = await sb.auth.getSession();
   await initRiderAuth(session);
-  sb.auth.onAuthStateChange((ev, sess) => {
-    if ((ev === 'USER_UPDATED' || ev === 'TOKEN_REFRESHED') && currentUser && sess?.user?.id === currentUser.id) {
-      currentUser = sess.user;
-      syncThemeForSession(currentUser);
-      return;
-    }
+  sb.auth.onAuthStateChange((_ev, sess) => {
     initRiderAuth(sess);
   });
 });

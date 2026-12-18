@@ -5,11 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#f7f4f0" media="(prefers-color-scheme: light)" />
   <meta name="theme-color" content="#12100f" media="(prefers-color-scheme: dark)" />
-  <script>try{var t=localStorage.getItem('kp_active_theme_v1');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}</script>
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="Khante Pinte" />
-  <title>Khante Pinte — Late-Night Delivery (9:00 PM – 3:00 AM NPT)</title>
+  <title>Khante Pinte — Biratnagar Late-Night Delivery (9:00 PM – 4:00 AM NPT)</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/png" href="assets/icons/customer-192.png" />
   <link rel="apple-touch-icon" href="assets/icons/customer-192.png" />
@@ -27,15 +26,28 @@
   <!-- CUSTOMER HEADER (No Owner/Rider Links) -->
   <header class="site-header">
     <div class="container header-inner">
-      <a href="#menu" class="brand" onclick="switchCustomerView('menu'); return false;">
+      <a href="#menu" class="brand v1-brand" onclick="switchCustomerView('menu'); return false;">
         <div class="brand-logo">
           <img src="assets/logo.jpg" alt="Khante Pinte Logo" />
         </div>
         <div class="brand-meta">
           <span class="brand-title">KHANTE <span>PINTE</span></span>
-          <span class="brand-sub">9:00 PM – 3:00 AM • Nepal Time</span>
+          <span class="brand-sub">Biratnagar • 9:00 PM – 4:00 AM NPT</span>
         </div>
       </a>
+
+      <!-- V2 Modern App Greeting Header (visible only when Owner selects 2nd View) -->
+      <div class="v2-header-greeting" onclick="switchCustomerView('menu')">
+        <strong id="v2HelloName" class="v2-hello-title">Hello, Guest!</strong>
+        <div class="v2-loc-line">
+          <span class="v2-loc-city">Biratnagar</span>
+          <i class="fa-solid fa-chevron-down v2-loc-chev"></i>
+          <span class="v2-status-chip" id="v2StatusChip">
+            <span id="v2StatusDot" class="status-dot"></span>
+            <span id="v2StatusLabel">9 PM – 4 AM</span>
+          </span>
+        </div>
+      </div>
 
       <nav class="desktop-nav" aria-label="Primary">
         <button class="nav-link active" data-view="menu" onclick="switchCustomerView('menu')">
@@ -51,21 +63,139 @@
       </nav>
 
       <div class="header-right">
-        <button id="headerThemeBtn" class="header-theme-btn hidden" onclick="cycleUserThemePreference()" title="Theme: System (Tap to switch)" aria-label="Switch Theme">
-          <i id="headerThemeIcon" class="fa-solid fa-circle-half-stroke"></i>
+        <button class="header-icon-btn header-profile-btn" id="headerProfileBtn" onclick="handleAccountNav()" aria-label="Profile or Login" title="Profile">
+          <img id="headerUserAvatar" class="header-avatar-img hidden" src="" alt="" />
+          <i id="headerUserIcon" class="fa-regular fa-circle-user"></i>
+          <span id="headerVerifiedTick" class="header-verified-tick hidden" aria-hidden="true">
+            <i class="fa-solid fa-check"></i>
+          </span>
+          <span id="headerUserLabel" style="display:none;"></span>
         </button>
-        <button class="header-auth-btn" onclick="handleAccountNav()" aria-label="Account or Login">
-          <img id="headerUserAvatar" class="header-user-avatar hidden" alt="Profile" />
-          <i id="headerUserIcon" class="fa-regular fa-user"></i>
-          <span id="headerUserLabel" class="header-auth-label">Login</span>
+
+        <button class="header-icon-btn v2-header-cart-btn" id="v2HeaderCartBtn" onclick="openCartModal()" aria-label="Open Cart" title="My Cart">
+          <i class="fa-solid fa-cart-shopping"></i>
+          <span id="v2HeaderCartBadge" class="v2-cart-badge hidden">0</span>
         </button>
-        <button class="cart-icon-btn" onclick="openCartModal()" aria-label="Open Cart">
-          <i class="fa-solid fa-bag-shopping"></i>
-          <span id="headerCartBadge" class="badge-count hidden">0</span>
-        </button>
+
+        <div class="header-menu-wrap">
+          <button class="header-icon-btn" id="headerMenuBtn" onclick="toggleHeaderMenu(event)" aria-label="More options" aria-haspopup="dialog" aria-expanded="false" title="Menu &amp; About">
+            <i class="fa-solid fa-ellipsis-vertical"></i>
+          </button>
+        </div>
       </div>
     </div>
   </header>
+
+  <!-- FULL-PAGE 3-DOT MENU & ABOUT SCREEN -->
+  <div id="headerMenuPanel" class="header-menu-fullpage" role="dialog" aria-modal="true" aria-label="Menu and About Khante Pinte" aria-hidden="true">
+    <div class="hm-fp-head">
+      <div class="hm-fp-brand">
+        <img src="assets/logo.jpg" alt="Khante Pinte" class="hm-fp-logo" />
+        <div>
+          <strong class="hm-fp-title">KHANTE <span>PINTE</span></strong>
+          <span class="hm-fp-sub">Late-Night Food &amp; Drinks • Biratnagar</span>
+        </div>
+      </div>
+      <button type="button" class="close-btn" onclick="closeHeaderMenu()" aria-label="Close menu">
+        <i class="fa-solid fa-xmark"></i>
+      </button>
+    </div>
+
+    <div class="hm-fp-body">
+      <div class="hm-fp-inner">
+        <div class="hm-user hm-fp-user-card" id="hmUserBlock" onclick="hmGo('auth')">
+          <div class="hm-user-avatar"><i class="fa-regular fa-user" id="hmUserIcon"></i></div>
+          <div class="hm-user-text">
+            <strong id="hmUserName">Welcome</strong>
+            <span id="hmUserSub">Login to track orders &amp; earn rewards</span>
+          </div>
+          <div id="hmUserTierWrap" class="hm-user-tier hidden"></div>
+        </div>
+
+        <div class="hm-fp-section-label">Explore &amp; Account</div>
+        <div class="hm-fp-card">
+          <button type="button" class="hm-item" id="hmAuthItem" role="menuitem" onclick="hmGo('auth')">
+            <i class="fa-solid fa-right-to-bracket" id="hmAuthIcon"></i><span id="hmAuthText">Login / Sign Up</span>
+            <i class="fa-solid fa-chevron-right hm-item-arrow"></i>
+          </button>
+          <button type="button" class="hm-item" role="menuitem" onclick="hmGo('menu')">
+            <i class="fa-solid fa-utensils"></i><span>Browse Menu</span>
+            <i class="fa-solid fa-chevron-right hm-item-arrow"></i>
+          </button>
+          <button type="button" class="hm-item" role="menuitem" onclick="hmGo('offers')">
+            <i class="fa-solid fa-tag"></i><span>Special Offers</span>
+            <i class="fa-solid fa-chevron-right hm-item-arrow"></i>
+          </button>
+          <button type="button" class="hm-item" role="menuitem" onclick="hmGo('track')">
+            <i class="fa-solid fa-location-crosshairs"></i><span>Track Order</span>
+            <i class="fa-solid fa-chevron-right hm-item-arrow"></i>
+          </button>
+          <button type="button" class="hm-item" role="menuitem" onclick="hmGo('orders')">
+            <i class="fa-solid fa-receipt"></i><span>Order History</span>
+            <i class="fa-solid fa-chevron-right hm-item-arrow"></i>
+          </button>
+          <button type="button" class="hm-item" role="menuitem" onclick="hmGo('addresses')">
+            <i class="fa-solid fa-map-location-dot"></i><span>Delivery Addresses</span>
+            <i class="fa-solid fa-chevron-right hm-item-arrow"></i>
+          </button>
+          <button type="button" class="hm-item" role="menuitem" onclick="hmGo('rewards')">
+            <i class="fa-solid fa-award"></i><span>Reward Points &amp; Badges</span>
+            <i class="fa-solid fa-chevron-right hm-item-arrow"></i>
+          </button>
+          <button type="button" class="hm-item" role="menuitem" onclick="hmGo('cart')">
+            <i class="fa-solid fa-bag-shopping"></i><span>My Cart</span>
+            <span id="headerCartBadge" class="hm-badge hidden">0</span>
+            <i class="fa-solid fa-chevron-right hm-item-arrow"></i>
+          </button>
+        </div>
+
+        <div class="hm-fp-section-label">Preferences &amp; Help</div>
+        <div class="hm-fp-card">
+          <button type="button" class="hm-item" id="themeToggleBtn" role="menuitem" onclick="toggleThemeMode()" title="Switch Dark / Light Mode">
+            <i id="themeToggleIcon" class="fa-solid fa-moon"></i><span>Dark / Light Mode</span>
+            <i class="fa-solid fa-chevron-right hm-item-arrow"></i>
+          </button>
+          <button type="button" class="hm-item" role="menuitem" onclick="hmGo('support')">
+            <i class="fa-solid fa-headset"></i><span>Support &amp; Help</span>
+            <i class="fa-solid fa-chevron-right hm-item-arrow"></i>
+          </button>
+        </div>
+
+        <div class="hm-fp-section-label">About Khante Pinte</div>
+        <div class="hm-fp-about-card">
+          <div class="hm-about-status-row">
+            <strong>Biratnagar Late-Night Delivery</strong>
+            <span id="hmStoreStatusPill" class="hm-about-pill">9:00 PM – 4:00 AM NPT</span>
+          </div>
+          <p class="hm-about-desc">
+            Freshly cooked momo, chowmein, sekuwa, biryani, snacks, beverages, and chilled liquors delivered right to your doorstep in Biratnagar. Earn proportional Reward Points on every delivered order and unlock Bronze to Diamond 3 VIP perks.
+          </p>
+          <div class="hm-about-grid">
+            <div class="hm-about-stat">
+              <i class="fa-regular fa-clock"></i>
+              <div>
+                <span>Hours (Nepal Time)</span>
+                <strong>9:00 PM – 4:00 AM</strong>
+              </div>
+            </div>
+            <div class="hm-about-stat">
+              <i class="fa-solid fa-motorcycle"></i>
+              <div>
+                <span>Delivery Charges</span>
+                <strong id="hmDeliveryRates">Short Rs. 100 • Long Rs. 150</strong>
+              </div>
+            </div>
+          </div>
+          <div class="hm-about-payments">
+            <span><img src="assets/payments/esewa.webp" alt="eSewa" class="pay-logo-sm" /> eSewa</span>
+            <span><img src="assets/payments/khalti.webp" alt="Khalti" class="pay-logo-sm" /> Khalti</span>
+            <span><img src="assets/payments/fonepay.png" alt="Fonepay" class="pay-logo-sm" /> Fonepay</span>
+            <span><i class="fa-solid fa-money-bill-wave" style="color:var(--amber);"></i> Cash on Delivery</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
 
@@ -75,6 +205,80 @@
          VIEW 1: MENU & STOREFRONT
          ==================================================================== -->
     <section id="view-menu" class="view-section active">
+      <!-- ==================================================================
+           2ND CUSTOMER UI (Modern App View — toggled by Owner from Dashboard)
+           ================================================================== -->
+      <div id="v2HomeShell" class="v2-home-shell">
+        <div class="v2-top-band">
+          <!-- Search Pill -->
+          <div class="v2-search-wrap">
+            <i class="fa-solid fa-magnifying-glass"></i>
+            <input type="text" id="v2MenuSearchInput" placeholder="Search Momo, Chowmein, Sekuwa..." oninput="onV2SearchInput(this.value)" />
+            <button type="button" id="v2SearchClearBtn" class="v2-search-clear hidden" onclick="clearV2Search()" aria-label="Clear search">
+              <i class="fa-solid fa-xmark"></i>
+            </button>
+          </div>
+
+          <!-- Clean Underline Tabs (Home, All Menus, Non-Veg, Veg, Offers & All Categories) -->
+          <div class="v2-underline-tabs" id="v2TopTabs" role="tablist">
+            <button type="button" class="v2-utab active" data-v2tab="home" onclick="setV2TopTab('home', this)" aria-label="Home" title="Home">
+              <i class="fa-solid fa-house"></i>
+            </button>
+            <button type="button" class="v2-utab" data-v2tab="all" onclick="setV2TopTab('all', this)">All Menus</button>
+            <button type="button" class="v2-utab" data-v2tab="nonveg" onclick="setV2TopTab('nonveg', this)">Non-Veg</button>
+            <button type="button" class="v2-utab" data-v2tab="veg" onclick="setV2TopTab('veg', this)">Veg</button>
+            <button type="button" class="v2-utab" data-v2tab="offers" onclick="setV2TopTab('offers', this)">
+              Offers <span id="v2TabOffersCount" class="v2-utab-pill hidden">0</span>
+            </button>
+            <button type="button" class="v2-utab" data-v2tab="momo" onclick="setV2TopTab('momo', this)">Momo</button>
+            <button type="button" class="v2-utab" data-v2tab="khaja" onclick="setV2TopTab('khaja', this)">Khaja</button>
+            <button type="button" class="v2-utab" data-v2tab="starter" onclick="setV2TopTab('starter', this)">Starter</button>
+            <button type="button" class="v2-utab" data-v2tab="shitan" onclick="setV2TopTab('shitan', this)">Shitan</button>
+            <button type="button" class="v2-utab" data-v2tab="bhojan" onclick="setV2TopTab('bhojan', this)">Bhojan</button>
+            <button type="button" class="v2-utab" data-v2tab="curry" onclick="setV2TopTab('curry', this)">Curry &amp; Gravy</button>
+            <button type="button" class="v2-utab" data-v2tab="pizza" onclick="setV2TopTab('pizza', this)">Pizza</button>
+            <button type="button" class="v2-utab" data-v2tab="burger" onclick="setV2TopTab('burger', this)">Burger</button>
+            <button type="button" class="v2-utab" data-v2tab="salad" onclick="setV2TopTab('salad', this)">Salad</button>
+            <button type="button" class="v2-utab" data-v2tab="liquors" onclick="setV2TopTab('liquors', this)">Liquors</button>
+            <button type="button" class="v2-utab" data-v2tab="beverages" onclick="setV2TopTab('beverages', this)">Beverages</button>
+            <button type="button" class="v2-utab" data-v2tab="sweets" onclick="setV2TopTab('sweets', this)">Cakes &amp; Sweets</button>
+            <button type="button" class="v2-utab" data-v2tab="party" onclick="setV2TopTab('party', this)">Party</button>
+            <button type="button" class="v2-utab" data-v2tab="cigarettes" onclick="setV2TopTab('cigarettes', this)">Cigarettes</button>
+          </div>
+        </div>
+
+        <div id="v2ClosedBanner" class="closed-store-banner hidden" style="margin:10px 0 4px;" role="alert">
+          <div class="closed-store-ic"><i class="fa-solid fa-lock"></i></div>
+          <div class="closed-store-text">
+            <strong id="v2ClosedBannerTitle">Store is Currently Closed</strong>
+            <span id="v2ClosedBannerSub">Ordering is unavailable right now. We open at 9:00 PM – 4:00 AM Nepal Time.</span>
+          </div>
+        </div>
+
+        <!-- Auto-Playing Banner Slideshow (Offers • Top Menu • Liquors • Rewards) -->
+        <div class="v2-banner-section">
+          <div class="v2-banner-track" id="v2BannerTrack" aria-label="Featured promotions"></div>
+          <button type="button" class="v2-banner-arrow prev" onclick="stepV2Banner(-1)" aria-label="Previous slide"><i class="fa-solid fa-chevron-left"></i></button>
+          <button type="button" class="v2-banner-arrow next" onclick="stepV2Banner(1)" aria-label="Next slide"><i class="fa-solid fa-chevron-right"></i></button>
+          <div class="v2-banner-dots" id="v2BannerDots"></div>
+        </div>
+
+        <!-- Featured Quick Picks Strip (Square Cards) -->
+        <div class="v2-featured-strip" id="v2FeaturedStrip"></div>
+
+        <!-- What's on your mind? (2-Row Visual Category Grid) -->
+        <div class="v2-mind-section">
+          <div class="v2-sec-head">
+            <h2 class="v2-sec-title">What's on your mind?</h2>
+            <button type="button" class="v2-sec-action" onclick="setV2Category('all')">See All</button>
+          </div>
+          <div class="v2-mind-grid" id="v2MindGrid"></div>
+        </div>
+
+        <!-- Dynamic Special Offers Strip (Shown when offers are live) -->
+        <div id="v2OffersShowcase" class="v2-offers-showcase hidden"></div>
+      </div>
+
       <div class="hero-wrap">
         <div class="hero-card">
           <div>
@@ -90,12 +294,12 @@
               </div>
               <div style="min-width:0;">
                 <h1 class="hero-title" style="margin-bottom:2px;">KHANTE <span>PINTE</span></h1>
-                <div class="hero-mobile-hours">9:00 PM – 3:00 AM • Nepal Time</div>
+                <div class="hero-mobile-hours"><i class="fa-solid fa-location-dot" style="color:var(--crimson);"></i> Biratnagar • 9:00 PM – 4:00 AM NPT</div>
               </div>
             </div>
 
             <p class="hero-text" style="margin-top: 8px;">
-              Fresh grill, sekuwa, momo, snacks &amp; cold drinks delivered at night from <strong>9:00 PM to 3:00 AM Nepal Time</strong>. Order directly as a guest or sign in with Google or Email.
+              Fresh grill, sekuwa, momo, liquors, cakes &amp; party essentials delivered across <strong>Biratnagar</strong> from <strong>9:00 PM to 4:00 AM Nepal Time</strong>. Sign in with Google or Email to earn <strong>Reward Points</strong>, or order as a guest.
             </p>
 
             <div class="hero-actions">
@@ -111,11 +315,13 @@
             </div>
 
             <div class="hero-info-strip">
+              <span><i class="fa-solid fa-location-dot" style="color:var(--crimson);"></i> Biratnagar, Nepal</span>
               <span><img src="assets/payments/esewa.webp" alt="eSewa" class="pay-logo-sm" /> eSewa</span>
-              <span><img src="assets/payments/khalti.svg" alt="Khalti" class="pay-logo-sm" /> Khalti</span>
-              <span><img src="assets/payments/fonepay.webp" alt="Fonepay" class="pay-logo-sm" /> Fonepay (Any Mobile Banking)</span>
+              <span><img src="assets/payments/khalti.webp" alt="Khalti" class="pay-logo-sm" /> Khalti</span>
+              <span><img src="assets/payments/fonepay.png" alt="Fonepay" class="pay-logo-sm" /> Fonepay (Any Mobile Banking)</span>
               <span><i class="fa-solid fa-money-bill-wave"></i> Cash on Delivery</span>
-              <span><i class="fa-solid fa-motorcycle"></i> Short Ride Rs. 50 • Long Ride Rs. 150</span>
+              <span><i class="fa-solid fa-motorcycle"></i> <span id="heroDeliveryRateText">Delivery Rs. 100 – Rs. 150</span></span>
+              <span><i class="fa-solid fa-award" style="color:var(--open-text);"></i> 1 Reward Pt per Rs. 500</span>
             </div>
           </div>
 
@@ -124,8 +330,8 @@
               <img src="assets/logo.jpg" alt="Khante Pinte Emblem" />
             </div>
             <div class="hours-summary">
-              <div class="hours-label">Delivery Hours (Nepal Time)</div>
-              <div class="hours-value">9:00 PM – 3:00 AM</div>
+              <div class="hours-label">Biratnagar Delivery Hours</div>
+              <div class="hours-value">9:00 PM – 4:00 AM</div>
               <div id="heroCountdown" class="hours-sub">Checking schedule...</div>
             </div>
           </div>
@@ -135,7 +341,10 @@
       <!-- MENU CATALOG -->
       <div id="menuCatalog">
         <div class="section-head">
-          <h2 class="section-title">MENU</h2>
+          <h2 class="section-title" id="menuSectionHeading">MENU</h2>
+          <button type="button" id="v2ActiveFilterReset" class="v2-reset-filter-btn hidden" onclick="resetV2Filters()">
+            <i class="fa-solid fa-rotate-left"></i> Show All
+          </button>
         </div>
 
         <div class="menu-toolbar">
@@ -150,21 +359,32 @@
             <button class="cat-btn" onclick="setCategory('pizza', this)"><i class="fa-solid fa-pizza-slice"></i> Pizza</button>
             <button class="cat-btn" onclick="setCategory('burger', this)"><i class="fa-solid fa-burger"></i> Burger</button>
             <button class="cat-btn" onclick="setCategory('salad', this)"><i class="fa-solid fa-leaf"></i> Salad</button>
-            <button class="cat-btn" onclick="setCategory('sweets', this)"><i class="fa-solid fa-cake-candles"></i> Sweets &amp; Cake</button>
+            <button class="cat-btn" onclick="setCategory('liquors', this)"><i class="fa-solid fa-wine-bottle"></i> Liquors</button>
             <button class="cat-btn" onclick="setCategory('beverages', this)"><i class="fa-solid fa-bottle-droplet"></i> Beverages</button>
+            <button class="cat-btn" onclick="setCategory('sweets', this)"><i class="fa-solid fa-cake-candles"></i> Cakes &amp; Sweets</button>
+            <button class="cat-btn" onclick="setCategory('party', this)"><i class="fa-solid fa-champagne-glasses"></i> Party</button>
+            <button class="cat-btn" onclick="setCategory('cigarettes', this)"><i class="fa-solid fa-smoking"></i> Cigarettes</button>
           </div>
 
-          <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+          <div class="menu-filter-bar">
+            <div class="search-wrap">
+              <i class="fa-solid fa-magnifying-glass"></i>
+              <input type="text" id="menuSearchInput" placeholder="Search momo, liquor, cake, coke..." oninput="renderMenu()" />
+            </div>
             <div class="diet-filter-row" id="dietFilterTabs">
-              <button class="chip active" onclick="setDietFilter('all', this)">All</button>
-              <button class="chip" onclick="setDietFilter('veg', this)"><span class="veg-dot" style="display:inline-flex; vertical-align:middle; margin-right:4px;"></span>Veg</button>
-              <button class="chip" onclick="setDietFilter('nonveg', this)"><span class="veg-dot nonveg" style="display:inline-flex; vertical-align:middle; margin-right:4px;"></span>Non-Veg</button>
+              <button class="chip active" onclick="setDietFilter('all', this)"><i class="fa-solid fa-border-all"></i> All</button>
+              <button class="chip" onclick="setDietFilter('veg', this)"><span class="veg-dot"></span> Veg</button>
+              <button class="chip" onclick="setDietFilter('nonveg', this)"><span class="veg-dot nonveg"></span> Non-Veg</button>
               <button class="chip hidden" id="offersFilterChip" onclick="setDietFilter('offers', this)"><i class="fa-solid fa-tag" style="color:var(--crimson);"></i> Offers (<span id="offersCountBadge">0</span>)</button>
             </div>
-            <div class="search-wrap" style="flex:1; min-width:200px;">
-              <i class="fa-solid fa-magnifying-glass"></i>
-              <input type="text" id="menuSearchInput" placeholder="Search momo, chowmein, biryani, fanta..." oninput="renderMenu()" />
-            </div>
+          </div>
+        </div>
+
+        <div id="menuClosedBanner" class="closed-store-banner hidden" role="alert">
+          <div class="closed-store-ic"><i class="fa-solid fa-moon"></i></div>
+          <div class="closed-store-text">
+            <strong>Store is Currently Closed</strong>
+            <span id="menuClosedBannerSub">Ordering is unavailable right now. We open at 9:00 PM – 4:00 AM Nepal Time.</span>
           </div>
         </div>
 
@@ -177,30 +397,37 @@
     <!-- ====================================================================
          VIEW 2: LIVE ORDER TRACKING (Real Map & Real Orders Only)
          ==================================================================== -->
-    <section id="view-track" class="view-section" style="padding-top: 14px;">
-      <div class="panel track-panel">
-        <div class="track-search-card">
-          <div class="track-panel-head">
-            <div class="track-title-row">
-              <h2 class="panel-title"><i class="fa-solid fa-location-dot"></i> TRACK ORDER</h2>
-              <span class="track-live-pill"><span class="track-live-dot"></span> Live</span>
-            </div>
-            <p class="panel-sub track-panel-sub">Follow your delivery live from kitchen to doorstep.</p>
+    <section id="view-track" class="view-section" style="padding-top: 18px;">
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title"><i class="fa-solid fa-location-dot"></i> TRACK ORDER</h2>
+            <p class="panel-sub" id="trackSubtitle">Enter your Order ID and the phone number used to order to check live delivery status.</p>
           </div>
-
-          <div class="track-bar">
-            <div class="track-input-wrap">
-              <i class="fa-solid fa-magnifying-glass track-input-icon"></i>
-              <input type="text" id="trackSearchInput" class="form-input" placeholder="Order ID or phone number" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();searchOrderToTrack();}" />
-            </div>
-            <button class="btn btn-primary track-search-btn" onclick="searchOrderToTrack()">
-              <i class="fa-solid fa-location-crosshairs"></i> <span>Track</span>
-            </button>
-          </div>
-
-          <div id="recentTrackChips" class="chip-row track-chips-row"></div>
         </div>
 
+        <form class="track-form" onsubmit="event.preventDefault(); searchOrderToTrack();">
+          <div class="track-field">
+            <label class="form-label" for="trackSearchInput">Order ID <span class="req">*</span></label>
+            <input type="text" id="trackSearchInput" class="form-input" placeholder="e.g. KP-4821" autocapitalize="characters" autocomplete="off" />
+          </div>
+          <div class="track-field" id="trackPhoneWrap">
+            <label class="form-label" for="trackPhoneInput">
+              <span id="trackPhoneLabel">Order Phone Number <span class="req">*</span></span>
+            </label>
+            <input type="tel" id="trackPhoneInput" class="form-input" placeholder="98XXXXXXXX (same number used to order)" inputmode="tel" autocomplete="tel" />
+          </div>
+          <button type="submit" class="btn btn-primary track-submit-btn">
+            <i class="fa-solid fa-magnifying-glass"></i> Track Order
+          </button>
+        </form>
+
+        <div id="trackSecurityNote" class="track-security-note">
+          <i class="fa-solid fa-shield-halved"></i>
+          <span>For your security, guests must enter both their <strong>Order ID</strong> and the <strong>same phone number</strong> used when ordering.</span>
+        </div>
+
+        <div id="recentTrackChips" class="chip-row" style="margin-bottom: 14px;"></div>
         <div id="trackerResultArea"></div>
       </div>
     </section>
@@ -229,17 +456,17 @@
   <!-- FOOTER (Customer Links Only, Font Awesome Icons) -->
   <footer class="site-footer">
     <div class="container footer-inner">
-      <div style="display:flex; align-items:center; gap:10px;">
-        <div class="brand-logo" style="width:36px; height:36px;">
+      <div class="footer-brand-row">
+        <div class="brand-logo" style="width:40px; height:40px;">
           <img src="assets/logo.jpg" alt="Khante Pinte" />
         </div>
         <div>
-          <strong style="font-family:var(--font-display); letter-spacing:0.6px;">KHANTE PINTE</strong>
-          <div style="font-size:0.75rem; color:var(--text-muted);">Open 9:00 PM – 3:00 AM Nepal Time • Delivery Rs. 50 (Short) / Rs. 150 (Long)</div>
-          <div style="font-size:0.74rem; color:var(--text-muted); margin-top:2px;">
-            <i class="fa-solid fa-phone" style="color:var(--crimson);"></i> <a href="tel:9822551213">9822551213</a> / <a href="tel:9849073408">9849073408</a>
-            &nbsp;•&nbsp;
-            <i class="fa-brands fa-whatsapp" style="color:var(--open);"></i> <a href="https://wa.me/9779804364438" target="_blank" rel="noopener">9804364438</a>
+          <strong style="font-family:var(--font-display); letter-spacing:0.6px; font-size:1.02rem;">KHANTE PINTE — BIRATNAGAR</strong>
+          <div style="font-size:0.75rem; color:var(--text-muted); margin-top:2px;"><i class="fa-solid fa-location-dot" style="color:var(--crimson);"></i> Biratnagar, Morang, Nepal • 9:00 PM – 4:00 AM NPT</div>
+          <div class="footer-contact-row">
+            <a href="tel:9822551213" class="footer-contact-pill"><i class="fa-solid fa-phone" style="color:var(--crimson);"></i> 9822551213</a>
+            <a href="tel:9849073408" class="footer-contact-pill"><i class="fa-solid fa-phone" style="color:var(--crimson);"></i> 9849073408</a>
+            <a href="https://wa.me/9779804364438" target="_blank" rel="noopener" class="footer-contact-pill"><i class="fa-brands fa-whatsapp" style="color:var(--open-text);"></i> WhatsApp</a>
           </div>
         </div>
       </div>
@@ -294,28 +521,33 @@
         <button class="close-btn" onclick="closeModal('cartModal')" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
       </div>
 
-      <div id="cartClosedNotice" class="note-box hidden" style="margin-bottom:12px;">
-        <i class="fa-regular fa-clock" style="color:var(--amber);"></i>
-        <strong>Currently Closed (Nepal Time).</strong> Delivery hours are 9:00 PM – 3:00 AM NPT. You can still place a pre-order for 9:00 PM.
+      <div id="cartClosedNotice" class="closed-store-banner hidden" style="margin-bottom:12px;">
+        <div class="closed-store-ic"><i class="fa-solid fa-lock"></i></div>
+        <div class="closed-store-text">
+          <strong>Store is Currently Closed (Nepal Time)</strong>
+          <span>Orders cannot be placed during closed hours. We accept orders from 9:00 PM – 4:00 AM NPT.</span>
+        </div>
       </div>
 
-      <div id="cartItemsList"></div>
+      <div id="cartItemsList" class="cart-items-list"></div>
 
       <div id="cartCheckoutBody" class="hidden">
-        <div style="display:flex; gap:8px; margin:12px 0 8px;">
+        <div class="cart-voucher-row">
           <input type="text" id="promoCodeInput" class="form-input" placeholder="Enter voucher code" />
           <button type="button" id="applyVoucherBtn" class="btn btn-outline btn-sm" onclick="applyPromoCode()">Apply</button>
         </div>
-        <div id="appliedVoucherRow" class="hidden" style="margin-bottom:10px; font-size:0.78rem; display:flex; align-items:center; justify-content:space-between; background:var(--open-bg); color:var(--open-text); border:1px solid var(--open-border); border-radius:var(--radius-sm); padding:6px 10px;">
+        <div id="appliedVoucherRow" class="cart-voucher-applied hidden">
           <span id="appliedVoucherText"></span>
-          <button type="button" style="color:var(--open-text); font-weight:700; font-size:0.74rem;" onclick="removeAppliedVoucher()"><i class="fa-solid fa-xmark"></i> Remove</button>
+          <button type="button" class="cart-voucher-remove" onclick="removeAppliedVoucher()"><i class="fa-solid fa-xmark"></i> Remove</button>
         </div>
 
-        <div id="cartSummaryBox" style="background-color:var(--bg); border:1px solid var(--border); border-radius:var(--radius-md); padding:12px; margin-bottom:14px;"></div>
+        <div id="cartSummaryBox" class="cart-summary-card"></div>
+
+        <div id="checkoutRewardPreview"></div>
 
         <!-- Guest / Account Strip -->
-        <div style="background-color:var(--bg); border:1px solid var(--border); border-radius:var(--radius-md); padding:10px 12px; margin-bottom:14px; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
-          <div style="font-size:0.8rem;">
+        <div class="cart-account-strip">
+          <div style="font-size:0.8rem; min-width:0;">
             <strong id="checkoutModeLabel">Ordering as Guest</strong>
             <div id="checkoutModeSub" style="color:var(--text-muted); font-size:0.74rem;">No account needed, or sign in with Google / Email.</div>
           </div>
@@ -338,19 +570,15 @@
           <div class="form-group" style="margin-bottom:12px;">
             <label class="form-label">
               <span>Delivery Location <span class="req">*</span></span>
-              <span style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
-                <button type="button" id="coSaveAddrBtn" class="btn btn-ghost btn-sm hidden" style="min-height:30px; padding:4px 10px; font-size:0.74rem;" onclick="openAddressModalFromCheckout()">
-                  <i class="fa-regular fa-bookmark"></i> Save Pin
-                </button>
-                <button type="button" class="btn btn-primary btn-sm" style="min-height:30px; padding:4px 11px; font-size:0.74rem;" onclick="useRealGpsCheckout()">
-                  <i class="fa-solid fa-location-crosshairs"></i> Auto Detect Location
-                </button>
-              </span>
+              <button type="button" class="btn btn-primary btn-sm" style="min-height:30px; padding:4px 11px; font-size:0.74rem;" onclick="useRealGpsCheckout()">
+                <i class="fa-solid fa-location-crosshairs"></i> Auto Detect Location
+              </button>
             </label>
 
-            <div class="location-box">
-              <div id="coSavedAddressesWrap" class="hidden" style="display:flex; flex-direction:column; gap:6px;"></div>
+            <div id="coSavedAddrChips" class="chip-row hidden" style="margin-bottom:8px;"></div>
+            <div id="coDeliveryZoneChips" class="zone-chips-wrap hidden"></div>
 
+            <div class="location-box">
               <div class="geo-search-row">
                 <input type="text" id="coGeoSearch" class="form-input" placeholder="Search area, street, or chowk (e.g. Tankisinuwari)..." onkeydown="if(event.key==='Enter'){event.preventDefault(); searchCheckoutAddress();}" />
                 <button type="button" class="btn btn-outline btn-sm" onclick="searchCheckoutAddress()" aria-label="Search location">
@@ -362,23 +590,13 @@
               <div class="map-shell">
                 <div id="coLeafletMap" class="leaflet-map-container"></div>
 
-                <div class="map-style-switcher" role="group" aria-label="Map style">
-                  <button type="button" id="coStyleStreetBtn" class="map-style-btn active" onclick="setCheckoutMapStyle('street')">
-                    <i class="fa-solid fa-map"></i> Map
-                  </button>
-                  <button type="button" id="coStyleSatBtn" class="map-style-btn" onclick="setCheckoutMapStyle('sat')">
-                    <i class="fa-solid fa-earth-asia"></i> Satellite
-                  </button>
-                </div>
+                <button type="button" id="coMapStyleToggleBtn" class="map-style-toggle-btn" onclick="toggleCheckoutMapStyle()" title="Switch to Satellite View" aria-label="Switch to Satellite View">
+                  <i id="coMapStyleIcon" class="fa-solid fa-earth-asia"></i>
+                </button>
 
                 <button type="button" id="coLocateFab" class="map-locate-fab" onclick="autoDetectGpsCheckout(true)" title="Auto Detect My GPS Location" aria-label="Auto Detect My Location">
                   <i class="fa-solid fa-location-crosshairs"></i>
                 </button>
-
-                <div id="coGpsStatusPill" class="map-gps-pill searching">
-                  <i class="fa-solid fa-spinner fa-spin"></i>
-                  <span>Detecting your location...</span>
-                </div>
 
                 <div id="coMapOverlay" class="map-loading-overlay hidden">
                   <i class="fa-solid fa-location-crosshairs" style="font-size:1.8rem; color:var(--crimson);"></i>
@@ -391,7 +609,7 @@
                 Drag the pin or tap anywhere on the map to adjust your exact doorstep.
               </div>
 
-              <input type="text" id="coAddress" class="form-input" placeholder="Exact street / tole / ward address" required />
+              <input type="text" id="coAddress" class="form-input" placeholder="Exact street / tole / ward address" oninput="onCheckoutAddressTyped()" required />
 
               <div>
                 <button type="button" class="toggle-link" onclick="toggleAdditionalLocation()">
@@ -399,7 +617,7 @@
                   <span>Add additional location details (Landmark, floor, gate, note)</span>
                 </button>
                 <div id="coAddLocBox" class="hidden" style="margin-top:8px; display:flex; flex-direction:column; gap:8px;">
-                  <input type="text" id="coLandmark" class="form-input" placeholder="Nearby landmark (e.g. Opposite hospital / bank)" />
+                  <input type="text" id="coLandmark" class="form-input" placeholder="Nearby landmark (e.g. Opposite hospital / bank)" oninput="onCheckoutAddressTyped()" />
                   <textarea id="coLocationNote" class="form-textarea" placeholder="Extra directions (floor, gate color, call on arrival)"></textarea>
                 </div>
               </div>
@@ -435,14 +653,14 @@
               <div class="pay-card" data-method="khalti" onclick="selectPaymentMethod('khalti')">
                 <div class="pay-card-top">
                   <span>Khalti</span>
-                  <img src="assets/payments/khalti.svg" alt="Khalti" class="pay-logo" />
+                  <img src="assets/payments/khalti.webp" alt="Khalti" class="pay-logo" />
                 </div>
                 <small>Khalti Wallet / QR</small>
               </div>
               <div class="pay-card" data-method="mobile_bank" onclick="selectPaymentMethod('mobile_bank')">
                 <div class="pay-card-top">
                   <span>Fonepay</span>
-                  <img src="assets/payments/fonepay.webp" alt="Fonepay" class="pay-logo" />
+                  <img src="assets/payments/fonepay.png" alt="Fonepay" class="pay-logo" />
                 </div>
                 <small>Any Mobile Banking</small>
               </div>
@@ -463,6 +681,52 @@
           </button>
         </form>
       </div>
+    </div>
+  </div>
+
+  <!-- ======================================================================
+       MODAL: SUPPORT
+       ====================================================================== -->
+  <div id="supportModal" class="modal-backdrop" onclick="if(event.target===this) closeModal('supportModal')">
+    <div class="modal-sheet" style="max-width:430px;">
+      <div class="sheet-handle"></div>
+      <div class="modal-head">
+        <h3 class="modal-title"><i class="fa-solid fa-headset"></i> SUPPORT</h3>
+        <button class="close-btn" onclick="closeModal('supportModal')" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <p class="panel-sub" style="margin-bottom:12px;">Problem with an order, payment or delivery? Reach us any time between 9:00 PM and 4:00 AM Nepal Time.</p>
+      <div class="contact-list">
+        <a class="contact-row" href="https://wa.me/9779804364438" target="_blank" rel="noopener">
+          <span class="contact-ic wa"><i class="fa-brands fa-whatsapp"></i></span>
+          <span class="contact-txt"><strong>WhatsApp Support</strong><small>9804364438</small></span>
+          <i class="fa-solid fa-chevron-right contact-go"></i>
+        </a>
+        <a class="contact-row" href="tel:9822551213">
+          <span class="contact-ic"><i class="fa-solid fa-phone"></i></span>
+          <span class="contact-txt"><strong>Call Us</strong><small>9822551213</small></span>
+          <i class="fa-solid fa-chevron-right contact-go"></i>
+        </a>
+        <a class="contact-row" href="tel:9849073408">
+          <span class="contact-ic"><i class="fa-solid fa-phone"></i></span>
+          <span class="contact-txt"><strong>Call Us</strong><small>9849073408</small></span>
+          <i class="fa-solid fa-chevron-right contact-go"></i>
+        </a>
+        <button type="button" class="contact-row" onclick="closeModal('supportModal'); switchCustomerView('track');">
+          <span class="contact-ic"><i class="fa-solid fa-location-crosshairs"></i></span>
+          <span class="contact-txt"><strong>Track My Order</strong><small>Check live order status</small></span>
+          <i class="fa-solid fa-chevron-right contact-go"></i>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================================================================
+       MODAL: REWARD MILESTONE & SPECIAL OFFERS CELEBRATION POPUP
+       ====================================================================== -->
+  <div id="kpCelebrateModal" class="modal-backdrop" onclick="if(event.target===this) closeModal('kpCelebrateModal')">
+    <div class="modal-sheet celebrate-sheet" style="max-width:440px;">
+      <div class="sheet-handle"></div>
+      <div id="kpCelebrateBody"></div>
     </div>
   </div>
 
@@ -510,6 +774,9 @@
         <button type="submit" id="authPassSubmitBtn" class="btn btn-primary btn-block">
           <i class="fa-solid fa-right-to-bracket"></i> Sign In
         </button>
+        <button type="button" id="authForgotPassBtn" class="toggle-link" style="justify-content:center;" onclick="openForgotPasswordModal(document.getElementById('authEmailInput').value)">
+          <i class="fa-solid fa-circle-question"></i> Forgot password?
+        </button>
         <button type="button" class="toggle-link" style="justify-content:center;" onclick="toggleCustomerOtpMode(true)">
           <i class="fa-solid fa-envelope-open-text"></i> Use Email OTP instead
         </button>
@@ -548,155 +815,6 @@
           <i class="fa-solid fa-arrow-right"></i> Continue as Guest
         </button>
       </div>
-    </div>
-  </div>
-
-  <!-- ======================================================================
-       MODAL 3: EDIT CUSTOMER PROFILE & PROFILE PICTURE
-       ====================================================================== -->
-  <div id="profileModal" class="modal-backdrop" onclick="if(event.target===this) closeModal('profileModal')">
-    <div class="modal-sheet" style="max-width:440px;">
-      <div class="sheet-handle"></div>
-      <div class="modal-head">
-        <h3 class="modal-title"><i class="fa-solid fa-user-pen"></i> EDIT PROFILE</h3>
-        <button class="close-btn" onclick="closeModal('profileModal')" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
-      </div>
-
-      <form onsubmit="saveCustomerProfile(event)" class="form-grid">
-        <div style="display:flex; align-items:center; gap:14px; padding:10px 12px; background-color:var(--bg); border:1px solid var(--border); border-radius:var(--radius-md);">
-          <div id="profModalAvatarPreview" class="avatar-circle profile-avatar-lg">KP</div>
-          <div style="display:flex; flex-direction:column; gap:6px; flex:1;">
-            <strong style="font-size:0.86rem;">Profile Picture</strong>
-            <div style="display:flex; gap:6px; flex-wrap:wrap;">
-              <label class="btn btn-outline btn-sm" style="cursor:pointer;">
-                <i class="fa-solid fa-camera"></i> Choose Photo
-                <input type="file" id="profAvatarFile" accept="image/*" style="display:none;" onchange="handleAvatarFileSelect(event)" />
-              </label>
-              <button type="button" id="profRemoveAvatarBtn" class="btn btn-ghost btn-sm hidden" onclick="removeSelectedAvatar()">
-                <i class="fa-solid fa-trash"></i> Remove
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div class="form-group">
-          <label class="form-label" for="profEditName">Full Name <span class="req">*</span></label>
-          <input type="text" id="profEditName" class="form-input" placeholder="Your full name" required />
-        </div>
-
-        <div class="form-group">
-          <label class="form-label" for="profEditPhone">Nepal Phone Number</label>
-          <input type="tel" id="profEditPhone" class="form-input" placeholder="98XXXXXXXX" />
-        </div>
-
-        <div class="form-group">
-          <label class="form-label" for="profEditEmail">Email Address</label>
-          <input type="email" id="profEditEmail" class="form-input" disabled />
-        </div>
-
-        <button type="submit" id="saveProfileBtn" class="btn btn-primary btn-block">
-          <i class="fa-solid fa-check"></i> Save Changes
-        </button>
-      </form>
-    </div>
-  </div>
-
-  <!-- ======================================================================
-       MODAL 4: ADD / EDIT SAVED ADDRESS (With Map & GPS)
-       ====================================================================== -->
-  <div id="addressModal" class="modal-backdrop" onclick="if(event.target===this) closeAddressModal()">
-    <div class="modal-sheet" style="max-width:520px;">
-      <div class="sheet-handle"></div>
-      <div class="modal-head">
-        <h3 class="modal-title" id="addressModalTitle"><i class="fa-solid fa-location-dot"></i> ADD ADDRESS</h3>
-        <button class="close-btn" onclick="closeAddressModal()" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
-      </div>
-
-      <form onsubmit="saveAccountAddress(event)" class="form-grid">
-        <div class="form-group">
-          <label class="form-label" for="accAddrLabel">Save As <span class="req">*</span></label>
-          <div class="chip-row" style="margin-bottom:6px;">
-            <button type="button" class="chip" onclick="setAddrModalLabel('Home')"><i class="fa-solid fa-house"></i> Home</button>
-            <button type="button" class="chip" onclick="setAddrModalLabel('Work')"><i class="fa-solid fa-briefcase"></i> Work</button>
-            <button type="button" class="chip" onclick="setAddrModalLabel('Hostel')"><i class="fa-solid fa-bed"></i> Hostel</button>
-            <button type="button" class="chip" onclick="setAddrModalLabel('Other')"><i class="fa-solid fa-location-dot"></i> Other</button>
-          </div>
-          <input type="text" id="accAddrLabel" class="form-input" value="Home" placeholder="e.g. Home, Work, Hostel" required />
-        </div>
-
-        <div class="location-box">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-            <span style="font-size:0.78rem; font-weight:700;">Pin Delivery Location</span>
-            <button type="button" class="btn btn-primary btn-sm" style="min-height:28px; padding:3px 10px; font-size:0.72rem;" onclick="autoDetectGpsAddressModal(true)">
-              <i class="fa-solid fa-location-crosshairs"></i> Auto Detect Location
-            </button>
-          </div>
-          <div class="geo-search-row">
-            <input type="text" id="accGeoSearch" class="form-input" placeholder="Search area, street, or chowk..." onkeydown="if(event.key==='Enter'){event.preventDefault(); searchAccountAddress();}" />
-            <button type="button" class="btn btn-outline btn-sm" onclick="searchAccountAddress()" aria-label="Search location">
-              <i class="fa-solid fa-magnifying-glass"></i>
-            </button>
-          </div>
-          <div id="accGeoResults" class="geo-results hidden"></div>
-
-          <div class="map-shell">
-            <div id="accAddressMap" class="leaflet-map-container"></div>
-
-            <div class="map-style-switcher" role="group" aria-label="Map style">
-              <button type="button" id="accStyleStreetBtn" class="map-style-btn active" onclick="setAddressModalMapStyle('street')">
-                <i class="fa-solid fa-map"></i> Map
-              </button>
-              <button type="button" id="accStyleSatBtn" class="map-style-btn" onclick="setAddressModalMapStyle('sat')">
-                <i class="fa-solid fa-earth-asia"></i> Satellite
-              </button>
-            </div>
-
-            <button type="button" id="accLocateFab" class="map-locate-fab" onclick="autoDetectGpsAddressModal(true)" title="Auto Detect My GPS Location" aria-label="Auto Detect My Location">
-              <i class="fa-solid fa-location-crosshairs"></i>
-            </button>
-
-            <div id="accGpsStatusPill" class="map-gps-pill searching">
-              <i class="fa-solid fa-spinner fa-spin"></i>
-              <span>Detecting your location...</span>
-            </div>
-
-            <div id="accMapOverlay" class="map-loading-overlay hidden">
-              <i class="fa-solid fa-location-crosshairs" style="font-size:1.8rem; color:var(--crimson);"></i>
-              <div id="accMapOverlayTitle">Finding your location...</div>
-              <div id="accMapOverlaySub" style="font-size:0.76rem; color:var(--text-muted); max-width:290px;"></div>
-            </div>
-          </div>
-
-          <div id="accAddrCoordReadout" style="font-size:0.74rem; color:var(--text-muted);">
-            Drag the pin or tap anywhere on the map to set your exact doorstep.
-          </div>
-        </div>
-
-        <div class="form-group">
-          <label class="form-label" for="accAddrStreet">Street / Tole / Ward Address <span class="req">*</span></label>
-          <input type="text" id="accAddrStreet" class="form-input" placeholder="Exact street / tole / ward address" required />
-        </div>
-
-        <div class="form-grid two-col">
-          <div class="form-group">
-            <label class="form-label" for="accAddrLandmark">Nearby Landmark</label>
-            <input type="text" id="accAddrLandmark" class="form-input" placeholder="e.g. Opposite hospital / bank" />
-          </div>
-          <div class="form-group">
-            <label class="form-label" for="accAddrNote">Floor / Gate / Note</label>
-            <input type="text" id="accAddrNote" class="form-input" placeholder="e.g. 2nd floor, blue gate" />
-          </div>
-        </div>
-
-        <label style="display:inline-flex; align-items:center; gap:8px; font-size:0.84rem; cursor:pointer;">
-          <input type="checkbox" id="accAddrDefault" />
-          <span>Use as my default delivery address</span>
-        </label>
-
-        <button type="submit" id="saveAddressBtn" class="btn btn-primary btn-block">
-          <i class="fa-solid fa-check"></i> Save Address
-        </button>
-      </form>
     </div>
   </div>
 

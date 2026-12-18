@@ -4,29 +4,49 @@
    Live Supabase Order Tracking & Realtime Updates
    ========================================================================== */
 
-const MENU_CACHE_KEY = 'kp_cached_menu_v2';
+const MENU_CACHE_KEY = 'kp_cached_menu_v3';
 const SETTINGS_CACHE_KEY = 'kp_cached_settings_v1';
+const ZONES_CACHE_KEY = 'kp_cached_zones_v1';
+const ACCOUNT_SUBTAB_KEY = 'kp_account_subtab_v1';
+const CUSTOMER_VIEW_KEY = 'kp_customer_view_v1';
+const VALID_ACCOUNT_SUBTABS = ['profile', 'edit', 'password', 'orders', 'addresses', 'rewards'];
+const ALL_MENU_CATEGORY_PRIORITY = {
+  momo: 1,
+  khaja: 2,
+  starter: 3,
+  shitan: 4,
+  bhojan: 5,
+  curry: 6,
+  pizza: 7,
+  burger: 8,
+  salad: 9,
+  sweets: 10,
+  beverages: 11,
+  liquors: 12,
+  party: 13,
+  cigarettes: 14
+};
 
 let menuItems = loadLocalJson(MENU_CACHE_KEY, []);
+let deliveryZones = loadLocalJson(ZONES_CACHE_KEY, []);
 let storeSettings = loadLocalJson(SETTINGS_CACHE_KEY, {
   hours_override: 'auto',
+  customer_ui_mode: 'v1',
   delivery_fee: 150,
-  short_delivery_fee: 50,
+  short_delivery_fee: 100,
   long_delivery_fee: 150,
   short_ride_km: 3,
   kitchen_lat: 26.5294,
   kitchen_lng: 87.2799
 });
+let lastKnownStoreOpen = null;
+let v2BannerIndex = 0;
+let v2BannerTimer = null;
+let v2BannerTotal = 0;
 let publicGateways = [];
 let currentUser = null;
 let currentProfile = null;
 let userOrders = [];
-let savedAddresses = [];
-let selectedCheckoutAddressId = null;
-let accountTab = 'orders'; // 'orders' | 'addresses'
-let pendingAvatarDataUrl = undefined;
-let editingAddressId = null;
-let addressModalFromCheckout = false;
 
 let cart = loadLocalJson(LOCAL_KEYS.CART, []);
 let recentOrderCodes = loadLocalJson(LOCAL_KEYS.RECENT_ORDERS, []);
@@ -36,6 +56,13 @@ let activeCategory = 'all';
 let activeDiet = 'all';
 let appliedVoucher = null;
 let selectedTip = 0;
+let redeemPointsEnabled = false;
+let accountSubTab = (() => {
+  try {
+    const saved = localStorage.getItem(ACCOUNT_SUBTAB_KEY);
+    return VALID_ACCOUNT_SUBTABS.includes(saved) ? saved : 'profile';
+  } catch { return 'profile'; }
+})(); // 'profile' | 'edit' | 'password' | 'orders' | 'addresses' | 'rewards'
 let selectedPayment = 'esewa';
 let authFromCheckout = false;
 let authTabMode = 'signin';
@@ -62,39 +89,31 @@ let trackMap = null;
 let trackMarker = null;
 let trackedOrder = null;
 let trackedRider = null;
+let trackedOrderPhone = '';
 let trackPollTimer = null;
 let trackEditMap = null;
 let trackEditMarker = null;
 let trackEditLat = null;
 let trackEditLng = null;
 
-// Saved Address modal Leaflet map state
-let accMap = null;
-let accMarker = null;
-let accAccuracyCircle = null;
-let accStreetLayer = null;
-let accSatLayer = null;
-let accMapIsSat = false;
-let accSelectedLat = null;
-let accSelectedLng = null;
-let accGpsWatchId = null;
-let accGpsTimeoutId = null;
-
 /* ==========================================================================
    1. INITIAL DATA LOAD & REALTIME SUBSCRIPTIONS
    ========================================================================== */
 async function loadMenuAndSettings() {
-  // Render cached menu & hours IMMEDIATELY (<10ms) before network completes
+  // Apply cached UI mode, menu & hours IMMEDIATELY (<10ms) before network completes
+  applyCustomerUiMode();
   updateClockUI();
   if (menuItems.length > 0) {
+    renderV2HomeWidgets();
     renderMenu();
     updateCartBadges();
   }
 
   try {
-    const [menuRes, cfgRes, gwRes] = await Promise.all([
+    const [menuRes, cfgRes, zonesRes, gwRes] = await Promise.all([
       sb.from('menu_items').select('*').order('sort_order', { ascending: true }).order('created_at', { ascending: false }),
       sb.from('store_settings').select('*').eq('id', 1).maybeSingle(),
+      sb.from('delivery_zones').select('*').eq('is_active', true).order('charge', { ascending: true }).order('name', { ascending: true }),
       callKhanteApi({ action: 'get_public_payment_methods' }).catch(() => ({ gateways: [] }))
     ]);
 
@@ -106,13 +125,19 @@ async function loadMenuAndSettings() {
       storeSettings = cfgRes.data;
       saveLocalJson(SETTINGS_CACHE_KEY, storeSettings);
     }
+    if (zonesRes.data) {
+      deliveryZones = zonesRes.data;
+      saveLocalJson(ZONES_CACHE_KEY, deliveryZones);
+    }
     if (gwRes && Array.isArray(gwRes.gateways)) {
       publicGateways = gwRes.gateways;
     }
   } catch (err) {
-    if (menuItems.length === 0) showToast('Could not load menu from server.', 'error');
+    // Keep silent on background load failure if cached menu exists
   }
+  applyCustomerUiMode();
   updateClockUI();
+  renderV2HomeWidgets();
   renderMenu();
   updateCartBadges();
 }
@@ -131,14 +156,63 @@ async function loadCurrentUserOrders() {
   userOrders = data || [];
 }
 
+let lastSettingsSyncAt = 0;
+function applyFreshStoreSettings(fresh) {
+  if (!fresh || typeof fresh !== 'object') return;
+  const prevMode = storeSettings?.customer_ui_mode || 'v1';
+  const prevHours = storeSettings?.hours_override || 'auto';
+  const prevUpdated = storeSettings?.updated_at || '';
+  const nextMode = fresh.customer_ui_mode === 'v2' ? 'v2' : 'v1';
+  const nextHours = fresh.hours_override || 'auto';
+  const changed = prevMode !== nextMode || prevHours !== nextHours || prevUpdated !== (fresh.updated_at || '');
+
+  storeSettings = { ...storeSettings, ...fresh, customer_ui_mode: nextMode, hours_override: nextHours };
+  saveLocalJson(SETTINGS_CACHE_KEY, storeSettings);
+
+  applyCustomerUiMode();
+  updateClockUI();
+  updateHeaderMenuUI();
+  if (changed) {
+    renderV2HomeWidgets();
+    renderMenu();
+    updateCartBadges();
+    if (document.getElementById('cartModal')?.classList.contains('open')) renderCartModal();
+    if (currentView === 'account') renderAccountView();
+  }
+}
+
+async function refreshStoreSettingsLive(force = false) {
+  const now = Date.now();
+  if (!force && now - lastSettingsSyncAt < 3000) return;
+  lastSettingsSyncAt = now;
+  try {
+    const { data } = await sb.from('store_settings').select('*').eq('id', 1).maybeSingle();
+    if (data) applyFreshStoreSettings(data);
+  } catch {}
+}
+
+async function refreshCustomerProfileLive() {
+  if (!currentUser) return;
+  try {
+    const [{ data: prof }] = await Promise.all([
+      sb.from('profiles').select('*').eq('id', currentUser.id).maybeSingle(),
+      loadCurrentUserOrders()
+    ]);
+    if (prof) {
+      currentProfile = prof;
+      updateAuthUI();
+      checkAndCelebrateRewardTier();
+    }
+    if (currentView === 'account') renderAccountView();
+    if (document.getElementById('cartModal')?.classList.contains('open')) updateCartSummaryOnly();
+  } catch {}
+}
+
 function setupRealtime() {
   sb.channel('kp_customer_realtime')
     .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'store_settings' }, (payload) => {
       if (payload.new) {
-        storeSettings = payload.new;
-        saveLocalJson(SETTINGS_CACHE_KEY, storeSettings);
-        updateClockUI();
-        if (document.getElementById('cartModal')?.classList.contains('open')) updateCartSummaryOnly();
+        applyFreshStoreSettings(payload.new);
       }
     })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'menu_items' }, async () => {
@@ -146,41 +220,168 @@ function setupRealtime() {
       if (data) {
         menuItems = data;
         saveLocalJson(MENU_CACHE_KEY, menuItems);
+        renderV2HomeWidgets();
         renderMenu();
         updateCartBadges();
       }
     })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'delivery_zones' }, async () => {
+      const { data } = await sb.from('delivery_zones').select('*').eq('is_active', true).order('charge', { ascending: true }).order('name', { ascending: true });
+      if (data) {
+        deliveryZones = data;
+        saveLocalJson(ZONES_CACHE_KEY, deliveryZones);
+        if (document.getElementById('cartModal')?.classList.contains('open')) {
+          renderCheckoutDeliveryZoneChips();
+          updateCartSummaryOnly();
+        }
+      }
+    })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, async () => {
-      if (currentUser) await loadCurrentUserOrders();
+      if (currentUser) {
+        await refreshCustomerProfileLive();
+      }
       if (currentView === 'track' && trackedOrder) {
         await fetchTrackedOrder(trackedOrder.order_code, true);
       }
-      if (currentView === 'account') renderAccountView();
+    })
+    .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'profiles' }, async (payload) => {
+      if (currentUser && payload?.new?.id === currentUser.id) {
+        currentProfile = payload.new;
+        updateAuthUI();
+        checkAndCelebrateRewardTier();
+        if (currentView === 'account') renderAccountView();
+        if (document.getElementById('cartModal')?.classList.contains('open')) updateCartSummaryOnly();
+      }
     })
     .subscribe();
+
+  // Instant cross-tab sync (when Owner changes settings in another tab on the same device)
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const syncCh = new BroadcastChannel(KP_SETTINGS_CHANNEL_NAME);
+      syncCh.onmessage = (ev) => {
+        if (ev?.data?.type === 'store_settings_updated' && ev.data.data) {
+          applyFreshStoreSettings(ev.data.data);
+        }
+      };
+    }
+  } catch {}
+  window.addEventListener('storage', (ev) => {
+    if (ev.key === SETTINGS_CACHE_KEY || ev.key === 'kp_settings_sync_ping') {
+      const fresh = loadLocalJson(SETTINGS_CACHE_KEY, null);
+      if (fresh) applyFreshStoreSettings(fresh);
+      refreshStoreSettingsLive(true);
+    }
+  });
+
+  // Keep View 1/View 2, Force Open/Closed/Auto & Reward Points synced across all devices & mobile tab sleep
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      refreshStoreSettingsLive(true);
+      if (currentUser) refreshCustomerProfileLive();
+    }
+  });
+  window.addEventListener('focus', () => refreshStoreSettingsLive(true));
+  window.addEventListener('online', () => refreshStoreSettingsLive(true));
+  setInterval(() => {
+    if (!document.hidden) refreshStoreSettingsLive(false);
+  }, 8000);
+}
+
+function isStoreCurrentlyOpen() {
+  return getNepalTimeParts(storeSettings.hours_override || 'auto').effectiveOpen;
 }
 
 function updateClockUI() {
-  const npt = getNepalTimeParts(storeSettings.hours_override || 'auto');
+  const modeOverride = storeSettings.hours_override || 'auto';
+  const npt = getNepalTimeParts(modeOverride);
   const badge = document.getElementById('heroStatusBadge');
   const dot = document.getElementById('heroStatusDot');
   const text = document.getElementById('heroStatusText');
   const countdown = document.getElementById('heroCountdown');
   const closedNotice = document.getElementById('cartClosedNotice');
+  const menuClosedBanner = document.getElementById('menuClosedBanner');
+  const menuClosedBannerSub = document.getElementById('menuClosedBannerSub');
+  const v2ClosedBanner = document.getElementById('v2ClosedBanner');
+  const v2ClosedBannerTitle = document.getElementById('v2ClosedBannerTitle');
+  const v2ClosedBannerSub = document.getElementById('v2ClosedBannerSub');
+  const coSubmitBtn = document.getElementById('coSubmitBtn');
+  const heroDeliveryRate = document.getElementById('heroDeliveryRateText');
+  const v2Dot = document.getElementById('v2StatusDot');
+  const v2StatusLbl = document.getElementById('v2StatusLabel');
+  const v2StatusChip = document.getElementById('v2StatusChip');
+  const hmPill = document.getElementById('hmStoreStatusPill');
+  const hmRates = document.getElementById('hmDeliveryRates');
+
+  const sFee = Number(storeSettings.short_delivery_fee ?? 100);
+  const lFee = Number(storeSettings.long_delivery_fee ?? storeSettings.delivery_fee ?? 150);
+  if (heroDeliveryRate) {
+    heroDeliveryRate.textContent = sFee === lFee
+      ? `Delivery Rs. ${sFee}`
+      : `Delivery Rs. ${Math.min(sFee, lFee)} – Rs. ${Math.max(sFee, lFee)}`;
+  }
+  if (hmRates) {
+    hmRates.textContent = sFee === lFee
+      ? `Flat Rs. ${sFee}`
+      : `Short Rs. ${sFee} • Long Rs. ${lFee}`;
+  }
 
   if (npt.effectiveOpen) {
     if (badge) badge.classList.add('is-open');
     if (dot) dot.className = 'status-dot open';
-    if (text) text.textContent = `OPEN NOW${npt.overrideNote} • Until 3:00 AM NPT`;
-    if (countdown) countdown.textContent = npt.isScheduleOpen ? `Closes in ${npt.countdownStr}` : 'Open by store schedule';
+    if (v2Dot) v2Dot.className = 'status-dot open';
+    if (v2StatusChip) v2StatusChip.classList.add('is-open');
+    if (v2StatusLbl) v2StatusLbl.textContent = modeOverride === 'open' && !npt.isScheduleOpen ? 'Open Now' : 'Open';
+    if (hmPill) {
+      hmPill.className = 'hm-about-pill is-open';
+      hmPill.textContent = modeOverride === 'open' && !npt.isScheduleOpen ? 'Open Now (Extended)' : 'Open Now';
+    }
+    if (text) text.textContent = `OPEN NOW${npt.overrideNote} • Until 4:00 AM NPT`;
+    if (countdown) countdown.textContent = npt.isScheduleOpen ? `Closes in ${npt.countdownStr}` : 'Open by store override';
     if (closedNotice) closedNotice.classList.add('hidden');
+    if (menuClosedBanner) menuClosedBanner.classList.add('hidden');
+    if (v2ClosedBanner) v2ClosedBanner.classList.add('hidden');
+    if (coSubmitBtn && !coSubmitBtn.dataset.submitting) {
+      coSubmitBtn.disabled = false;
+      coSubmitBtn.innerHTML = '<i class="fa-solid fa-check"></i> Place Order';
+    }
   } else {
     if (badge) badge.classList.remove('is-open');
     if (dot) dot.className = 'status-dot';
-    if (text) text.textContent = `CLOSED${npt.overrideNote} • Opens 9:00 PM NPT`;
-    if (countdown) countdown.textContent = `Opens in ${npt.countdownStr}`;
+    if (v2Dot) v2Dot.className = 'status-dot';
+    if (v2StatusChip) v2StatusChip.classList.remove('is-open');
+    if (v2StatusLbl) v2StatusLbl.textContent = modeOverride === 'closed' ? 'Closed' : 'Closed · 9 PM';
+    if (hmPill) {
+      hmPill.className = 'hm-about-pill is-closed';
+      hmPill.textContent = modeOverride === 'closed' ? 'Temporarily Closed' : 'Closed • Opens 9 PM';
+    }
+    if (text) text.textContent = modeOverride === 'closed' ? 'CLOSED (Paused) • Ordering Disabled' : `CLOSED • Opens 9:00 PM NPT`;
+    if (countdown) countdown.textContent = modeOverride === 'closed' ? 'Temporarily paused by store' : `Opens in ${npt.countdownStr}`;
     if (closedNotice) closedNotice.classList.remove('hidden');
+    if (menuClosedBanner) menuClosedBanner.classList.remove('hidden');
+    if (v2ClosedBanner) v2ClosedBanner.classList.remove('hidden');
+    const closedSubText = modeOverride === 'closed'
+      ? 'Ordering is temporarily paused by management. Please check back shortly.'
+      : `Ordering is disabled while closed. Opens in ${npt.countdownStr} (9:00 PM – 4:00 AM NPT).`;
+    if (menuClosedBannerSub) menuClosedBannerSub.textContent = closedSubText;
+    if (v2ClosedBannerTitle) {
+      v2ClosedBannerTitle.textContent = modeOverride === 'closed' ? 'Store Temporarily Closed' : 'Store is Currently Closed';
+    }
+    if (v2ClosedBannerSub) v2ClosedBannerSub.textContent = closedSubText;
+    if (coSubmitBtn && !coSubmitBtn.dataset.submitting) {
+      coSubmitBtn.disabled = true;
+      coSubmitBtn.innerHTML = modeOverride === 'closed'
+        ? '<i class="fa-solid fa-lock"></i> Store Temporarily Closed'
+        : '<i class="fa-solid fa-lock"></i> Store Closed — Opens 9:00 PM NPT';
+    }
   }
+
+  if (lastKnownStoreOpen !== null && lastKnownStoreOpen !== npt.effectiveOpen) {
+    renderMenu();
+    renderV2OffersShowcase();
+    if (document.getElementById('cartModal')?.classList.contains('open')) renderCartModal();
+  }
+  lastKnownStoreOpen = npt.effectiveOpen;
 }
 
 /* ==========================================================================
@@ -188,183 +389,38 @@ function updateClockUI() {
    ========================================================================== */
 async function handleAuthSessionChange(session) {
   currentUser = session?.user || null;
-  syncThemeForSession(currentUser);
   if (currentUser) {
     const { data } = await sb.from('profiles').select('*').eq('id', currentUser.id).maybeSingle();
     currentProfile = data || null;
-    loadSavedAddressesForUser();
     await loadCurrentUserOrders();
+    checkAndCelebrateRewardTier();
   } else {
     currentProfile = null;
     userOrders = [];
-    savedAddresses = [];
-    selectedCheckoutAddressId = null;
-    pendingAvatarDataUrl = undefined;
-    editingAddressId = null;
-    addressModalFromCheckout = false;
   }
 
   updateAuthUI();
+  updateTrackSecurityUI();
   if (currentView === 'account') renderAccountView();
   if (currentView === 'track') renderRecentTrackChips();
   if (document.getElementById('cartModal').classList.contains('open')) renderCartModal();
 }
 
-function getSavedAddressesStorageKey(userId) {
-  return `kp_saved_addresses_v1_${userId}`;
-}
-
-function normalizeSavedAddresses(list) {
-  if (!Array.isArray(list)) return [];
-  const kLat = Number(storeSettings.kitchen_lat ?? 26.5294);
-  const kLng = Number(storeSettings.kitchen_lng ?? 87.2799);
-  const seen = new Set();
-  const cleaned = [];
-  for (const raw of list) {
-    if (!raw || !raw.address) continue;
-    const id = String(raw.id || `addr_${cleaned.length}_${Date.now()}`);
-    if (seen.has(id)) continue;
-    seen.add(id);
-    const lat = Number(raw.lat);
-    const lng = Number(raw.lng);
-    cleaned.push({
-      id,
-      label: String(raw.label || 'Saved').trim() || 'Saved',
-      address: String(raw.address).trim(),
-      lat: Number.isFinite(lat) ? Number(lat.toFixed(6)) : kLat,
-      lng: Number.isFinite(lng) ? Number(lng.toFixed(6)) : kLng,
-      landmark: String(raw.landmark || '').trim(),
-      location_note: String(raw.location_note || '').trim(),
-      is_default: !!raw.is_default
-    });
-  }
-  if (cleaned.length > 0 && !cleaned.some(a => a.is_default)) {
-    cleaned[0].is_default = true;
-  }
-  return cleaned;
-}
-
-function loadSavedAddressesForUser() {
-  if (!currentUser) {
-    savedAddresses = [];
-    return;
-  }
-  const fromProfile = currentProfile?.saved_addresses;
-  const fromMeta = currentUser.user_metadata?.saved_addresses;
-  const fromLocal = loadLocalJson(getSavedAddressesStorageKey(currentUser.id), []);
-
-  const source = (Array.isArray(fromProfile) && fromProfile.length > 0)
-    ? fromProfile
-    : (Array.isArray(fromMeta) && fromMeta.length > 0)
-      ? fromMeta
-      : fromLocal;
-
-  savedAddresses = normalizeSavedAddresses(source);
-  saveLocalJson(getSavedAddressesStorageKey(currentUser.id), savedAddresses);
-}
-
-async function persistCustomerProfileAndAddresses({ full_name, phone, avatar_url, saved_addresses }) {
-  if (!currentUser) throw new Error('Sign in required.');
-
-  const nextName = full_name !== undefined
-    ? full_name
-    : (currentProfile?.full_name || currentUser.user_metadata?.full_name || '');
-  const nextPhone = phone !== undefined
-    ? phone
-    : (currentProfile?.phone || currentUser.user_metadata?.phone || '');
-  const nextAvatar = avatar_url !== undefined
-    ? avatar_url
-    : getUserAvatarUrl();
-  const nextAddresses = saved_addresses !== undefined
-    ? normalizeSavedAddresses(saved_addresses)
-    : savedAddresses;
-
-  saveLocalJson(getSavedAddressesStorageKey(currentUser.id), nextAddresses);
-
-  // Persist in Supabase Auth metadata so it syncs across devices immediately
-  const { data: authData, error: authErr } = await sb.auth.updateUser({
-    data: {
-      full_name: nextName,
-      phone: nextPhone,
-      avatar_url: nextAvatar,
-      saved_addresses: nextAddresses
-    }
-  });
-  if (authErr) throw authErr;
-  if (authData?.user) currentUser = authData.user;
-
-  // Also sync to public.profiles (gracefully handle if optional columns aren't migrated yet)
-  const fullPayload = {
-    id: currentUser.id,
-    full_name: nextName,
-    phone: nextPhone,
-    avatar_url: nextAvatar,
-    saved_addresses: nextAddresses,
-    updated_at: new Date().toISOString()
-  };
-  let { data: profData, error: profErr } = await sb
-    .from('profiles')
-    .upsert(fullPayload, { onConflict: 'id' })
-    .select()
-    .maybeSingle();
-
-  if (profErr && (profErr.message?.includes('saved_addresses') || profErr.message?.includes('avatar_url') || profErr.message?.includes('updated_at'))) {
-    const basicRes = await sb
-      .from('profiles')
-      .upsert({ id: currentUser.id, full_name: nextName, phone: nextPhone }, { onConflict: 'id' })
-      .select()
-      .maybeSingle();
-    profData = basicRes.data;
-    profErr = basicRes.error;
-  }
-
-  currentProfile = profData || {
-    ...(currentProfile || {}),
-    id: currentUser.id,
-    full_name: nextName,
-    phone: nextPhone,
-    avatar_url: nextAvatar,
-    saved_addresses: nextAddresses
-  };
-  savedAddresses = nextAddresses;
-}
-
-function getUserAvatarUrl() {
-  if (!currentUser) return '';
-  if (currentProfile && currentProfile.avatar_url !== undefined) {
-    return currentProfile.avatar_url || '';
-  }
-  return currentUser.user_metadata?.avatar_url || currentUser.user_metadata?.picture || '';
-}
-
-function renderAvatarContent(avatarUrl, displayName) {
-  if (avatarUrl) {
-    return `<img src="${escapeHtml(avatarUrl)}" alt="${escapeHtml(displayName || 'Profile')}" />`;
-  }
-  return escapeHtml(getInitials(displayName));
-}
-
-function addressIconClass(label) {
-  const l = String(label || '').toLowerCase();
-  if (l.includes('work') || l.includes('office')) return 'fa-briefcase';
-  if (l.includes('hostel') || l.includes('room')) return 'fa-bed';
-  if (l.includes('home')) return 'fa-house';
-  return 'fa-location-dot';
-}
-
 function updateAuthUI() {
   const heroAuthBtn = document.getElementById('heroAuthBtn');
-  const hThemeBtn = document.getElementById('headerThemeBtn');
   const dIcon = document.getElementById('desktopAuthIcon');
   const dText = document.getElementById('desktopAuthText');
   const hIcon = document.getElementById('headerUserIcon');
-  const hAvatar = document.getElementById('headerUserAvatar');
   const hLabel = document.getElementById('headerUserLabel');
   const mIcon = document.getElementById('mobileAuthIcon');
   const mLabel = document.getElementById('mobileAuthLabel');
   const fIcon = document.getElementById('footerAuthIcon');
   const fText = document.getElementById('footerAuthText');
 
+  const hImg = document.getElementById('headerUserAvatar');
+  const hBtn = document.getElementById('headerProfileBtn');
+  const hTick = document.getElementById('headerVerifiedTick');
+  const v2Hello = document.getElementById('v2HelloName');
   if (currentUser) {
     const displayName =
       currentProfile?.full_name ||
@@ -372,47 +428,178 @@ function updateAuthUI() {
       currentUser.user_metadata?.name ||
       (currentUser.email ? currentUser.email.split('@')[0] : 'Account');
     const first = displayName.split(' ')[0];
-    const avatarUrl = getUserAvatarUrl();
+    const avatarUrl = getCustomerAvatarUrl();
+    if (v2Hello) v2Hello.textContent = `Hello, ${first}!`;
+    if (hBtn) {
+      hBtn.classList.add('is-logged-in');
+      hBtn.title = `${displayName} (Signed In)`;
+    }
+    if (hTick) hTick.classList.remove('hidden');
 
     // Hide Login/Sign Up button in middle hero card near Track Order once logged in!
     if (heroAuthBtn) heroAuthBtn.classList.add('hidden');
 
-    if (dIcon) dIcon.className = 'fa-regular fa-user';
-    if (dText) dText.textContent = first;
-    if (hAvatar && hIcon) {
+    if (hImg) {
       if (avatarUrl) {
-        hAvatar.src = avatarUrl;
-        hAvatar.classList.remove('hidden');
-        hIcon.classList.add('hidden');
+        hImg.src = avatarUrl;
+        hImg.classList.remove('hidden');
+        if (hIcon) hIcon.classList.add('hidden');
       } else {
-        hAvatar.classList.add('hidden');
-        hIcon.classList.remove('hidden');
-        hIcon.className = 'fa-solid fa-user-check';
+        hImg.classList.add('hidden');
+        if (hIcon) hIcon.classList.remove('hidden');
       }
     }
+
+    if (dIcon) dIcon.className = 'fa-solid fa-circle-user';
+    if (dText) dText.textContent = first;
+    if (hIcon) hIcon.className = 'fa-solid fa-user';
     if (hLabel) hLabel.textContent = first;
-    if (mIcon) mIcon.className = 'fa-regular fa-user';
+    if (mIcon) mIcon.className = 'fa-solid fa-circle-user';
     if (mLabel) mLabel.textContent = 'Account';
-    if (fIcon) fIcon.className = 'fa-regular fa-user';
+    if (fIcon) fIcon.className = 'fa-solid fa-circle-user';
     if (fText) fText.textContent = 'My Account';
-    if (hThemeBtn) hThemeBtn.classList.remove('hidden');
-    updateThemeSwitcherButtons(currentThemePref);
   } else {
+    if (v2Hello) v2Hello.textContent = 'Hello, Guest!';
+    if (hBtn) {
+      hBtn.classList.remove('is-logged-in');
+      hBtn.title = 'Login / Sign Up';
+    }
+    if (hTick) hTick.classList.add('hidden');
     if (heroAuthBtn) heroAuthBtn.classList.remove('hidden');
-    if (hThemeBtn) hThemeBtn.classList.add('hidden');
+    if (hImg) hImg.classList.add('hidden');
+    if (hIcon) hIcon.classList.remove('hidden');
 
     if (dIcon) dIcon.className = 'fa-solid fa-right-to-bracket';
     if (dText) dText.textContent = 'Login / Sign Up';
-    if (hAvatar) hAvatar.classList.add('hidden');
-    if (hIcon) {
-      hIcon.classList.remove('hidden');
-      hIcon.className = 'fa-regular fa-user';
-    }
+    if (hIcon) hIcon.className = 'fa-regular fa-circle-user';
     if (hLabel) hLabel.textContent = 'Login';
     if (mIcon) mIcon.className = 'fa-solid fa-right-to-bracket';
     if (mLabel) mLabel.textContent = 'Login';
     if (fIcon) fIcon.className = 'fa-solid fa-right-to-bracket';
     if (fText) fText.textContent = 'Login / Sign Up';
+  }
+  updateHeaderMenuUI();
+}
+
+/* ==========================================================================
+   HEADER 3-DOT MENU (Profile / Login, Orders, Menu, Track, Address, Rewards, Offers, Support, About)
+   ========================================================================== */
+function updateHeaderMenuUI() {
+  const nameEl = document.getElementById('hmUserName');
+  const subEl = document.getElementById('hmUserSub');
+  const authIcon = document.getElementById('hmAuthIcon');
+  const authText = document.getElementById('hmAuthText');
+  const avatarWrap = document.querySelector('#hmUserBlock .hm-user-avatar');
+  const tierWrap = document.getElementById('hmUserTierWrap');
+  if (!nameEl || !subEl) return;
+
+  if (currentUser) {
+    const displayName =
+      currentProfile?.full_name ||
+      currentUser.user_metadata?.full_name ||
+      currentUser.user_metadata?.name ||
+      (currentUser.email ? currentUser.email.split('@')[0] : 'Member');
+    const pts = Number(currentProfile?.reward_points || 0);
+    const tierInfo = getCustomerRewardTier(pts, storeSettings);
+    nameEl.textContent = displayName;
+    subEl.textContent = `${formatPoints(pts)} pts • ${tierInfo.current.name} Level`;
+    if (authIcon) authIcon.className = 'fa-regular fa-id-card';
+    if (authText) authText.textContent = 'My Profile';
+    const avatarUrl = getCustomerAvatarUrl();
+    if (avatarWrap) {
+      avatarWrap.innerHTML = avatarUrl
+        ? `<img src="${escapeHtml(avatarUrl)}" alt="" />`
+        : `<span>${escapeHtml(getInitials(displayName))}</span>`;
+    }
+    if (tierWrap) {
+      tierWrap.innerHTML = renderRewardTierBadge(tierInfo.current, 'sm');
+      tierWrap.classList.remove('hidden');
+    }
+  } else {
+    nameEl.textContent = 'Welcome, Guest';
+    subEl.textContent = 'Login to track orders & earn rewards';
+    if (authIcon) authIcon.className = 'fa-solid fa-right-to-bracket';
+    if (authText) authText.textContent = 'Login / Sign Up';
+    if (avatarWrap) avatarWrap.innerHTML = '<i class="fa-regular fa-user"></i>';
+    if (tierWrap) {
+      tierWrap.innerHTML = '';
+      tierWrap.classList.add('hidden');
+    }
+  }
+}
+
+function toggleHeaderMenu(e) {
+  if (e) e.stopPropagation();
+  const panel = document.getElementById('headerMenuPanel');
+  const btn = document.getElementById('headerMenuBtn');
+  if (!panel) return;
+  const open = !panel.classList.contains('open');
+  panel.classList.toggle('open', open);
+  panel.setAttribute('aria-hidden', open ? 'false' : 'true');
+  if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (open) {
+    updateHeaderMenuUI();
+    updateClockUI();
+    document.body.style.overflow = 'hidden';
+  } else if (!document.querySelector('.modal-backdrop.open')) {
+    document.body.style.overflow = '';
+  }
+}
+
+function closeHeaderMenu() {
+  const panel = document.getElementById('headerMenuPanel');
+  const btn = document.getElementById('headerMenuBtn');
+  if (panel) { panel.classList.remove('open'); panel.setAttribute('aria-hidden', 'true'); }
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+  if (!document.querySelector('.modal-backdrop.open')) {
+    document.body.style.overflow = '';
+  }
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closeHeaderMenu();
+});
+
+function openAccountTab(tab) {
+  if (!currentUser) {
+    openAuthModal(false);
+    return;
+  }
+  accountSubTab = tab;
+  try { localStorage.setItem(ACCOUNT_SUBTAB_KEY, tab); } catch {}
+  switchCustomerView('account');
+}
+
+function hmGo(target) {
+  closeHeaderMenu();
+  switch (target) {
+    case 'auth':
+      if (currentUser) openAccountTab('profile'); else openAuthModal(false);
+      break;
+    case 'orders': openAccountTab('orders'); break;
+    case 'addresses': openAccountTab('addresses'); break;
+    case 'rewards': openAccountTab('rewards'); break;
+    case 'menu':
+      switchCustomerView('menu', true);
+      setTimeout(() => document.getElementById('menuCatalog')?.scrollIntoView({ behavior: 'smooth' }), 60);
+      break;
+    case 'track': switchCustomerView('track'); break;
+    case 'offers': {
+      switchCustomerView('menu', true);
+      setCategory('all', document.querySelector('#categoryTabs .cat-btn'));
+      setTimeout(() => {
+        const chip = document.getElementById('offersFilterChip');
+        if (chip && !chip.classList.contains('hidden')) {
+          setDietFilter('offers', chip, true);
+          document.getElementById('menuCatalog')?.scrollIntoView({ behavior: 'smooth' });
+        } else {
+          document.getElementById('menuCatalog')?.scrollIntoView({ behavior: 'smooth' });
+        }
+      }, 120);
+      break;
+    }
+    case 'support': openModal('supportModal'); break;
+    case 'cart': openCartModal(); break;
   }
 }
 
@@ -495,10 +682,14 @@ async function submitEmailPasswordAuth(e) {
     if (error) throw error;
 
     closeModal('authModal');
-    showToast(authTabMode === 'signup' ? 'Account created & signed in.' : 'Signed in successfully.', 'success');
+    showToast(
+      authTabMode === 'signup' ? 'Welcome to Khante Pinte! Your account is ready.' : 'Welcome back! You are signed in.',
+      'success',
+      authTabMode === 'signup' ? 'Account Created' : 'Signed In'
+    );
     if (authFromCheckout && cart.length > 0) openCartModal();
   } catch (err) {
-    showToast(err.message || 'Authentication failed.', 'error');
+    showToast(err.message || 'Authentication failed.', 'error', 'Sign In Failed');
   } finally {
     btn.disabled = false;
     setAuthTabMode(authTabMode);
@@ -558,10 +749,10 @@ async function verifyRealEmailOtp(e) {
     if (error || !data?.user) throw error || new Error('Invalid or expired OTP.');
 
     closeModal('authModal');
-    showToast('Signed in successfully.', 'success');
+    showToast('Welcome back! You are signed in.', 'success', 'Signed In');
     if (authFromCheckout && cart.length > 0) openCartModal();
   } catch (err) {
-    showToast(err.message || 'Invalid or expired OTP.', 'error');
+    showToast(err.message || 'Invalid or expired OTP.', 'error', 'Verification Failed');
   } finally {
     btn.disabled = false;
     btn.innerHTML = '<i class="fa-solid fa-check"></i> Verify &amp; Continue';
@@ -570,26 +761,38 @@ async function verifyRealEmailOtp(e) {
 
 function continueAsGuest() {
   closeModal('authModal');
-  showToast('Continuing as Guest.', 'info');
   if (cart.length > 0 && !document.getElementById('cartModal').classList.contains('open')) {
     openCartModal();
   }
 }
 
 async function logoutCustomer() {
+  try {
+    localStorage.removeItem(ACCOUNT_SUBTAB_KEY);
+    localStorage.setItem(CUSTOMER_VIEW_KEY, 'menu');
+  } catch {}
+  accountSubTab = 'profile';
   await sb.auth.signOut();
-  showToast('Signed out.', 'info');
   switchCustomerView('menu');
 }
 
 /* ==========================================================================
    3. NAVIGATION
    ========================================================================== */
-function switchCustomerView(view) {
+function switchCustomerView(view, skipScroll = false) {
+  const wasMenu = currentView === 'menu';
   currentView = view;
+  try { localStorage.setItem(CUSTOMER_VIEW_KEY, view); } catch {}
   document.querySelectorAll('.view-section').forEach(s => s.classList.remove('active'));
   const el = document.getElementById(`view-${view}`);
   if (el) el.classList.add('active');
+
+  if (view === 'menu' && wasMenu && !skipScroll) {
+    const hasSearch = Boolean((document.getElementById('menuSearchInput')?.value || '').trim());
+    if (hasSearch || activeCategory !== 'all' || activeDiet !== 'all') {
+      resetV2Filters();
+    }
+  }
 
   document.querySelectorAll('.nav-link, .bnav-btn').forEach(btn => {
     if (btn.dataset.view) btn.classList.toggle('active', btn.dataset.view === view);
@@ -608,8 +811,11 @@ function switchCustomerView(view) {
       }
     }, 8000);
   }
-  if (view === 'account') renderAccountView();
-  window.scrollTo({ top: 0, behavior: 'smooth' });
+  if (view === 'account') {
+    renderAccountView();
+    if (currentUser) refreshCustomerProfileLive();
+  }
+  if (!skipScroll) window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
 function handleAccountNav() {
@@ -621,23 +827,30 @@ function handleAccountNav() {
    4. MENU & CART (Flat Rs. 150 Delivery Fee)
    ========================================================================== */
 function setCategory(cat, btn) {
+  clearSearchInputsOnly();
   activeCategory = cat;
   document.querySelectorAll('.cat-btn').forEach(b => b.classList.remove('active'));
   if (btn) btn.classList.add('active');
   renderMenu();
 }
 
-function setDietFilter(diet, btn) {
+function setDietFilter(diet, btn, showOfferPopup = true) {
+  clearSearchInputsOnly();
+  const prevDiet = activeDiet;
   activeDiet = diet;
   document.querySelectorAll('#dietFilterTabs .chip').forEach(b => b.classList.remove('active'));
   if (btn) btn.classList.add('active');
   renderMenu();
+  if (diet === 'offers' && showOfferPopup && prevDiet !== 'offers') {
+    showOffersCelebrationModal();
+  }
 }
 
 function renderMenu() {
   const grid = document.getElementById('menuGrid');
   if (!grid) return;
   const q = (document.getElementById('menuSearchInput')?.value || '').trim().toLowerCase();
+  const storeOpen = isStoreCurrentlyOpen();
 
   const totalOffers = menuItems.filter(m => getOfferPercent(m) > 0 && m.available).length;
   const offersChip = document.getElementById('offersFilterChip');
@@ -646,8 +859,14 @@ function renderMenu() {
     offersCountBadge.textContent = totalOffers;
     offersChip.classList.toggle('hidden', totalOffers === 0 && activeDiet !== 'offers');
   }
+  const v2TabOff = document.getElementById('v2TabOffersCount');
+  if (v2TabOff) {
+    v2TabOff.textContent = totalOffers;
+    v2TabOff.classList.toggle('hidden', totalOffers === 0);
+  }
+  updateV2SectionHeading();
 
-  const items = menuItems.filter(m => {
+  let items = menuItems.filter(m => {
     const okCat = activeCategory === 'all' || m.category === activeCategory;
     const okDiet = activeDiet === 'all'
       ? true
@@ -658,6 +877,16 @@ function renderMenu() {
     const okQ = !q || m.name.toLowerCase().includes(q) || desc.toLowerCase().includes(q) || (m.category || '').toLowerCase().includes(q);
     return okCat && okDiet && okQ;
   });
+
+  // In "All" menu view, always show Momo & food items at the top (never Liquors at top)
+  if (activeCategory === 'all') {
+    items = [...items].sort((a, b) => {
+      const pa = ALL_MENU_CATEGORY_PRIORITY[a.category] || 99;
+      const pb = ALL_MENU_CATEGORY_PRIORITY[b.category] || 99;
+      if (pa !== pb) return pa - pb;
+      return Number(a.sort_order ?? 100) - Number(b.sort_order ?? 100);
+    });
+  }
 
   if (items.length === 0) {
     grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;"><i class="fa-solid fa-utensils"></i>${activeDiet === 'offers' ? 'No discounted offer items in this category right now.' : 'No menu items found.'}</div>`;
@@ -692,13 +921,15 @@ function renderMenu() {
             </div>
             ${!item.available
               ? `<span class="status-pill status-cancelled">Sold Out</span>`
-              : qty > 0
-                ? `<div class="qty-control">
-                     <button class="qty-btn" onclick="updateCartQty('${item.id}', -1)" aria-label="Decrease"><i class="fa-solid fa-minus"></i></button>
-                     <span class="qty-val">${qty}</span>
-                     <button class="qty-btn" onclick="updateCartQty('${item.id}', 1)" aria-label="Increase"><i class="fa-solid fa-plus"></i></button>
-                   </div>`
-                : `<button class="btn btn-primary btn-sm" onclick="updateCartQty('${item.id}', 1)"><i class="fa-solid fa-plus"></i> Add</button>`
+              : !storeOpen
+                ? `<span class="closed-item-pill" title="Store is currently closed (Open 9:00 PM – 4:00 AM NPT)"><i class="fa-solid fa-lock"></i> Closed</span>`
+                : qty > 0
+                  ? `<div class="qty-control">
+                       <button class="qty-btn" onclick="updateCartQty('${item.id}', -1)" aria-label="Decrease"><i class="fa-solid fa-minus"></i></button>
+                       <span class="qty-val">${qty}</span>
+                       <button class="qty-btn" onclick="updateCartQty('${item.id}', 1)" aria-label="Increase"><i class="fa-solid fa-plus"></i></button>
+                     </div>`
+                  : `<button class="btn btn-primary btn-sm menu-add-btn" onclick="updateCartQty('${item.id}', 1)"><i class="fa-solid fa-plus"></i> Add</button>`
             }
           </div>
         </div>
@@ -708,6 +939,7 @@ function renderMenu() {
 }
 
 function updateCartQty(itemId, delta) {
+  if (delta > 0 && !isStoreCurrentlyOpen()) return;
   const item = menuItems.find(m => m.id === itemId);
   if (!item || !item.available) return;
   const effPrice = getEffectivePrice(item);
@@ -719,11 +951,11 @@ function updateCartQty(itemId, delta) {
     if (existing.qty <= 0) cart = cart.filter(c => c.id !== itemId);
   } else if (delta > 0) {
     cart.push({ id: item.id, name: item.name, price: effPrice, qty: 1 });
-    showToast(`Added ${item.name}`, 'success');
   }
 
   saveLocalJson(LOCAL_KEYS.CART, cart);
   renderMenu();
+  renderV2OffersShowcase();
   updateCartBadges();
   if (document.getElementById('cartModal').classList.contains('open')) renderCartModal();
 }
@@ -741,10 +973,14 @@ function getCartTotals() {
   });
 
   const shortKm = Number(storeSettings.short_ride_km ?? 3);
-  const shortFee = Number(storeSettings.short_delivery_fee ?? 50);
+  const shortFee = Number(storeSettings.short_delivery_fee ?? 100);
   const longFee = Number(storeSettings.long_delivery_fee ?? storeSettings.delivery_fee ?? 150);
   const kLat = Number(storeSettings.kitchen_lat ?? 26.5294);
   const kLng = Number(storeSettings.kitchen_lng ?? 87.2799);
+
+  const addrText = (document.getElementById('coAddress')?.value || '').trim();
+  const landmarkText = (document.getElementById('coLandmark')?.value || '').trim();
+  const matchedZone = matchDeliveryZoneClient(deliveryZones, addrText, landmarkText, coSelectedLat, coSelectedLng);
 
   let distKm = null;
   let rideType = 'long';
@@ -753,7 +989,12 @@ function getCartTotals() {
   if (subtotal > 0) {
     if (coSelectedLat !== null && coSelectedLng !== null) {
       distKm = haversineKmClient(kLat, kLng, coSelectedLat, coSelectedLng);
-      rideType = (distKm !== null && distKm <= shortKm) ? 'short' : 'long';
+    }
+    if (matchedZone) {
+      deliveryFee = Math.max(0, Math.round(Number(matchedZone.charge)));
+      rideType = deliveryFee <= shortFee ? 'short' : 'long';
+    } else if (distKm !== null) {
+      rideType = distKm <= shortKm ? 'short' : 'long';
       deliveryFee = rideType === 'short' ? shortFee : longFee;
     } else {
       rideType = 'long';
@@ -778,19 +1019,56 @@ function getCartTotals() {
     }
   }
 
+  const afterVoucher = Math.max(0, subtotal - discount);
+  const rewardCfg = getRewardConfig(storeSettings);
+  const tierInfo = currentUser ? getCustomerRewardTier(currentProfile?.reward_points || 0, storeSettings) : null;
+  let tierDiscount = 0;
+  let tierName = '';
+  if (currentUser && rewardCfg.enabled && tierInfo?.current) {
+    tierName = tierInfo.current.name;
+    if (tierInfo.current.discount_pct > 0 && afterVoucher > 0) {
+      tierDiscount = Math.round((afterVoucher * tierInfo.current.discount_pct) / 100);
+    }
+    if (tierInfo.current.free_delivery && subtotal > 0) {
+      deliveryFee = 0;
+    }
+  }
+
+  const afterTier = Math.max(0, afterVoucher - tierDiscount);
+  let pointsRedeemed = 0;
+  let pointsDiscount = 0;
+  const availablePts = Number(currentProfile?.reward_points || 0);
+  if (currentUser && rewardCfg.enabled && redeemPointsEnabled && availablePts >= 1 && rewardCfg.pointValue > 0 && afterTier > 0) {
+    const usableWholePts = Math.floor(Math.min(availablePts, Math.floor(afterTier / rewardCfg.pointValue)));
+    if (usableWholePts >= 1) {
+      pointsRedeemed = usableWholePts;
+      pointsDiscount = Math.min(afterTier, usableWholePts * rewardCfg.pointValue);
+    }
+  }
+
+  const eligibleAmount = Math.max(0, afterTier - pointsDiscount);
+  const earnedPoints = calculateRewardPoints(eligibleAmount, storeSettings);
   const riderTip = subtotal === 0 ? 0 : Math.max(0, Math.round(Number(selectedTip) || 0));
-  const total = Math.max(0, subtotal - discount + deliveryFee + riderTip);
-  return { subtotal, count, deliveryFee, rideType, distKm, shortKm, discount, voucherValid, riderTip, total };
+  const total = Math.max(0, eligibleAmount + deliveryFee + riderTip);
+  return {
+    subtotal, count, deliveryFee, rideType, distKm, shortKm, matchedZone,
+    discount, tierDiscount, tierName, tierPct: tierInfo?.current?.discount_pct || 0,
+    tierFreeDelivery: Boolean(tierInfo?.current?.free_delivery),
+    pointsRedeemed, pointsDiscount, earnedPoints, rewardCfg,
+    voucherValid, riderTip, total
+  };
 }
 
 function updateCartBadges() {
   const { count, total } = getCartTotals();
   const hBadge = document.getElementById('headerCartBadge');
+  const v2Badge = document.getElementById('v2HeaderCartBadge');
   const mBadge = document.getElementById('mobileCartBadge');
   const floatBar = document.getElementById('floatingCartBar');
 
   if (count > 0) {
     if (hBadge) { hBadge.textContent = count; hBadge.classList.remove('hidden'); }
+    if (v2Badge) { v2Badge.textContent = count; v2Badge.classList.remove('hidden'); }
     if (mBadge) { mBadge.textContent = count; mBadge.classList.remove('hidden'); }
     if (floatBar) {
       floatBar.classList.remove('hidden');
@@ -799,6 +1077,7 @@ function updateCartBadges() {
     }
   } else {
     if (hBadge) hBadge.classList.add('hidden');
+    if (v2Badge) v2Badge.classList.add('hidden');
     if (mBadge) mBadge.classList.add('hidden');
     if (floatBar) floatBar.classList.add('hidden');
   }
@@ -807,18 +1086,12 @@ function updateCartBadges() {
 function openCartModal() {
   renderCartModal();
   openModal('cartModal');
+  if (currentUser) refreshCustomerProfileLive();
   if (cart.length > 0) {
-    // Initialize map & apply saved default address or trigger GPS synchronously inside tap gesture
+    // Initialize map & trigger GPS synchronously inside the tap gesture (required by iPhone Safari!)
     initCheckoutLeafletMap();
     if (coSelectedLat === null || coSelectedLng === null) {
-      const defAddr = currentUser && savedAddresses.length > 0
-        ? (savedAddresses.find(a => a.is_default) || savedAddresses[0])
-        : null;
-      if (defAddr) {
-        applySavedAddressToCheckout(defAddr, false);
-      } else {
-        autoDetectGpsCheckout(false);
-      }
+      autoDetectGpsCheckout(false);
     }
     setTimeout(() => {
       if (coMap) coMap.invalidateSize();
@@ -836,7 +1109,7 @@ async function applyPromoCode() {
   try {
     const res = await callKhanteApi({ action: 'validate_voucher', code, subtotal });
     appliedVoucher = res.voucher;
-    showToast(`Voucher ${appliedVoucher.code} applied (-${formatRs(res.discount)})!`, 'success');
+    showToast(`Voucher ${appliedVoucher.code} saved you ${formatRs(res.discount)}!`, 'offer', 'Great Offer Applied!');
     updateCartSummaryOnly();
   } catch (err) {
     appliedVoucher = null;
@@ -852,7 +1125,6 @@ function removeAppliedVoucher() {
   const inp = document.getElementById('promoCodeInput');
   if (inp) inp.value = '';
   updateCartSummaryOnly();
-  showToast('Voucher removed.', 'info');
 }
 
 function selectRiderTip(amount, btn) {
@@ -873,13 +1145,23 @@ function onCustomTipChange(val) {
   updateCartBadges();
 }
 
+function toggleRedeemPoints() {
+  redeemPointsEnabled = !redeemPointsEnabled;
+  updateCartSummaryOnly();
+  updateCartBadges();
+}
+
 function updateCartSummaryOnly() {
   const sumEl = document.getElementById('cartSummaryBox');
   const vRow = document.getElementById('appliedVoucherRow');
   const vText = document.getElementById('appliedVoucherText');
+  const rwEl = document.getElementById('checkoutRewardPreview');
   if (!sumEl) return;
 
-  const { subtotal, deliveryFee, rideType, distKm, shortKm, discount, voucherValid, riderTip, total } = getCartTotals();
+  const {
+    subtotal, deliveryFee, rideType, matchedZone, discount, tierDiscount, tierName, tierPct, tierFreeDelivery,
+    pointsRedeemed, pointsDiscount, earnedPoints, rewardCfg, voucherValid, riderTip, total
+  } = getCartTotals();
 
   if (vRow && vText) {
     if (appliedVoucher && voucherValid) {
@@ -891,15 +1173,62 @@ function updateCartSummaryOnly() {
     }
   }
 
-  const rideLabel = 'Delivery Charge';
+  const rideLabel = tierFreeDelivery
+    ? 'Delivery Charge (VIP Free)'
+    : matchedZone
+      ? `Delivery Charge (${escapeHtml(matchedZone.name)})`
+      : `Delivery Charge (${rideType === 'short' ? 'Short Ride' : 'Long Ride'})`;
 
   sumEl.innerHTML = `
     <div class="sum-row"><span>Subtotal</span><span>${formatRs(subtotal)}</span></div>
     ${discount > 0 ? `<div class="sum-row" style="color:var(--open-text);"><span>Voucher (${escapeHtml(appliedVoucher.code)})</span><span>- ${formatRs(discount)}</span></div>` : ''}
-    <div class="sum-row"><span>${rideLabel}</span><span>${formatRs(deliveryFee)}</span></div>
+    ${tierDiscount > 0 ? `<div class="sum-row" style="color:var(--open-text);"><span><i class="fa-solid fa-crown"></i> ${escapeHtml(tierName)} Tier (-${tierPct}%)</span><span>- ${formatRs(tierDiscount)}</span></div>` : ''}
+    ${pointsDiscount > 0 ? `<div class="sum-row" style="color:var(--open-text);"><span><i class="fa-solid fa-award"></i> Reward Points Redeemed (${pointsRedeemed} pts)</span><span>- ${formatRs(pointsDiscount)}</span></div>` : ''}
+    <div class="sum-row"><span>${rideLabel}</span><span>${deliveryFee === 0 && tierFreeDelivery ? 'FREE' : formatRs(deliveryFee)}</span></div>
     ${riderTip > 0 ? `<div class="sum-row" style="color:var(--crimson);"><span><i class="fa-solid fa-heart"></i> Rider Tip (100% to Rider)</span><span>+ ${formatRs(riderTip)}</span></div>` : ''}
     <div class="sum-row total"><span>Total Payable</span><span>${formatRs(total)}</span></div>
   `;
+
+  if (rwEl) {
+    if (subtotal <= 0 || !rewardCfg.enabled) {
+      rwEl.innerHTML = '';
+    } else if (currentUser) {
+      const bal = Number(currentProfile?.reward_points || 0);
+      const tInfo = getCustomerRewardTier(bal, storeSettings);
+      const ptsPerSpendLabel = formatPoints(rewardCfg.pointsPerSpend);
+      rwEl.innerHTML = `
+        <div class="reward-checkout-box">
+          <div style="display:flex; align-items:center; gap:9px; min-width:0;">
+            ${renderRewardTierBadge(tInfo.current, 'sm')}
+            <div style="min-width:0;">
+              <strong>Earn +${formatPoints(earnedPoints)} pts after delivery</strong>
+              <div style="font-size:0.72rem; opacity:0.9;">
+                ${escapeHtml(tInfo.current.name)} Level • Balance: ${formatPoints(bal)} pts • Rs. ${rewardCfg.spendPerPoint} = ${ptsPerSpendLabel} pt
+              </div>
+            </div>
+          </div>
+          ${bal >= 1 && rewardCfg.pointValue > 0 ? `
+            <button type="button" class="reward-redeem-toggle" onclick="toggleRedeemPoints()">
+              <i class="fa-solid ${redeemPointsEnabled ? 'fa-circle-check' : 'fa-coins'}" style="color:var(--open-text);"></i>
+              ${redeemPointsEnabled ? `Using ${pointsRedeemed} pts (-${formatRs(pointsDiscount)})` : `Redeem (${Math.floor(bal)} pts = -${formatRs(Math.floor(bal) * rewardCfg.pointValue)})`}
+            </button>
+          ` : ''}
+        </div>
+      `;
+    } else {
+      rwEl.innerHTML = `
+        <div class="reward-checkout-box">
+          <div>
+            <strong><i class="fa-solid fa-award"></i> Sign in to earn +${formatPoints(earnedPoints)} Reward Points after delivery</strong>
+            <div style="font-size:0.72rem; opacity:0.9;">Rs. ${rewardCfg.spendPerPoint} = ${formatPoints(rewardCfg.pointsPerSpend)} pt • Calculated on every order amount</div>
+          </div>
+          <button type="button" class="reward-redeem-toggle" onclick="openAuthModal(true)">
+            <i class="fa-solid fa-right-to-bracket"></i> Sign In
+          </button>
+        </div>
+      `;
+    }
+  }
 }
 
 function renderCartModal() {
@@ -923,22 +1252,28 @@ function renderCartModal() {
     const live = menuItems.find(m => m.id === c.id);
     const offPct = live ? getOfferPercent(live) : 0;
     const unitPrice = live ? getEffectivePrice(live) : c.price;
+    const lineTotal = unitPrice * c.qty;
+    const thumb = live ? resolveMenuImage(live) : (c.image_url || 'assets/menu/momo-steam.jpg');
     return `
       <div class="cart-row">
-        <div>
-          <div style="font-weight:700; font-size:0.88rem;">
-            ${escapeHtml(c.name)}
-            ${offPct > 0 ? `<span class="offer-pill" style="margin-left:5px;">-${offPct}%</span>` : ''}
+        <img src="${escapeHtml(thumb)}" alt="" class="cart-row-thumb" loading="lazy" />
+        <div class="cart-row-info">
+          <div class="cart-row-title">
+            <span>${escapeHtml(c.name)}</span>
+            ${offPct > 0 ? `<span class="offer-pill">-${offPct}%</span>` : ''}
           </div>
-          <div style="font-size:0.75rem; color:var(--text-muted);">
-            ${formatRs(unitPrice)} each
+          <div class="cart-row-meta">
+            <span>${formatRs(unitPrice)} each</span>
             ${offPct > 0 ? `<span class="price-old">${formatRs(live.price)}</span>` : ''}
           </div>
         </div>
-        <div class="qty-control">
-          <button type="button" class="qty-btn" onclick="updateCartQty('${c.id}', -1)"><i class="fa-solid fa-minus"></i></button>
-          <span class="qty-val">${c.qty}</span>
-          <button type="button" class="qty-btn" onclick="updateCartQty('${c.id}', 1)"><i class="fa-solid fa-plus"></i></button>
+        <div class="cart-row-right">
+          <div class="cart-row-sub">${formatRs(lineTotal)}</div>
+          <div class="qty-control">
+            <button type="button" class="qty-btn" onclick="updateCartQty('${c.id}', -1)" aria-label="Decrease quantity"><i class="fa-solid fa-minus"></i></button>
+            <span class="qty-val">${c.qty}</span>
+            <button type="button" class="qty-btn" onclick="updateCartQty('${c.id}', 1)" aria-label="Increase quantity"><i class="fa-solid fa-plus"></i></button>
+          </div>
         </div>
       </div>
     `;
@@ -949,130 +1284,115 @@ function renderCartModal() {
   const modeLabel = document.getElementById('checkoutModeLabel');
   const modeSub = document.getElementById('checkoutModeSub');
   const switchBtn = document.getElementById('checkoutSwitchAuthBtn');
-  const saveAddrBtn = document.getElementById('coSaveAddrBtn');
 
   if (currentUser) {
     const fullName = currentProfile?.full_name || currentUser.user_metadata?.full_name || currentUser.email;
-    const savedPhone = currentProfile?.phone || currentUser.user_metadata?.phone || '';
     modeLabel.textContent = `Signed in as ${fullName}`;
     modeSub.textContent = currentUser.email || 'Verified account';
     switchBtn.classList.add('hidden');
-    if (saveAddrBtn) saveAddrBtn.classList.remove('hidden');
     const nameIn = document.getElementById('coName');
     const phoneIn = document.getElementById('coPhone');
     if (nameIn && !nameIn.value) nameIn.value = fullName || '';
-    if (phoneIn && !phoneIn.value && savedPhone) phoneIn.value = savedPhone;
+    if (phoneIn && !phoneIn.value && currentProfile?.phone) phoneIn.value = currentProfile.phone;
   } else {
     modeLabel.textContent = 'Ordering as Guest';
     modeSub.textContent = 'No account required — or sign in with Google / Email.';
     switchBtn.classList.remove('hidden');
-    if (saveAddrBtn) saveAddrBtn.classList.add('hidden');
   }
 
-  renderCheckoutSavedAddresses();
+  renderCheckoutSavedAddressChips();
+  renderCheckoutDeliveryZoneChips();
   renderPaymentExtra();
+  updateClockUI();
 }
 
-function renderCheckoutSavedAddresses() {
-  const wrap = document.getElementById('coSavedAddressesWrap');
-  if (!wrap) return;
+function onCheckoutAddressTyped() {
+  updateCartSummaryOnly();
+  updateCartBadges();
+  renderCheckoutDeliveryZoneChips();
+}
 
-  if (!currentUser) {
+function renderCheckoutDeliveryZoneChips() {
+  const wrap = document.getElementById('coDeliveryZoneChips');
+  if (!wrap) return;
+  const active = (deliveryZones || []).filter(z => z && z.is_active !== false);
+  if (active.length === 0) {
     wrap.classList.add('hidden');
     wrap.innerHTML = '';
     return;
   }
-
+  const { matchedZone } = getCartTotals();
   wrap.classList.remove('hidden');
-  if (savedAddresses.length === 0) {
-    wrap.innerHTML = `
-      <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:0.76rem; color:var(--text-muted); padding:2px 0;">
-        <span><i class="fa-regular fa-bookmark"></i> Save your Home or Work address for 1-tap ordering</span>
-        <button type="button" class="btn btn-outline btn-sm" style="min-height:28px; padding:3px 10px; font-size:0.72rem;" onclick="openAddressModalFromCheckout()">
-          <i class="fa-solid fa-plus"></i> Add
-        </button>
-      </div>
-    `;
-    return;
-  }
-
   wrap.innerHTML = `
-    <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
-      <span style="font-size:0.74rem; font-weight:700; color:var(--text-secondary); text-transform:uppercase; letter-spacing:0.4px;">
-        <i class="fa-solid fa-bookmark" style="color:var(--crimson);"></i> Saved Addresses
-      </span>
-      <button type="button" class="toggle-link" style="font-size:0.72rem;" onclick="openAddressModal(null, true)">
-        <i class="fa-solid fa-plus"></i> Add New
-      </button>
-    </div>
-    <div class="saved-addr-scroll">
-      ${savedAddresses.map(a => {
-        const active = selectedCheckoutAddressId === a.id;
-        return `
-          <button type="button" class="saved-addr-card ${active ? 'active' : ''}" onclick="selectSavedAddressInCheckout('${escapeHtml(a.id)}')">
-            <div class="saved-addr-card-top">
-              <span><i class="fa-solid ${addressIconClass(a.label)}" style="color:var(--crimson);"></i> ${escapeHtml(a.label)}${a.is_default ? ' ★' : ''}</span>
-              ${active ? `<i class="fa-solid fa-circle-check" style="color:var(--crimson);"></i>` : ''}
-            </div>
-            <div class="saved-addr-card-sub">${escapeHtml(a.address)}</div>
-          </button>
-        `;
-      }).join('')}
+    <div class="zone-chips-label"><i class="fa-solid fa-map-pin"></i> Delivery Areas (Tap to select)</div>
+    <div class="chip-row">
+      ${active.map(z => `
+        <button type="button" class="chip ${matchedZone?.id === z.id ? 'active' : ''}" onclick="selectCheckoutDeliveryZone('${escapeHtml(z.id)}')">
+          ${escapeHtml(z.name)} • <strong>${formatRs(z.charge)}</strong>
+        </button>
+      `).join('')}
     </div>
   `;
 }
 
-async function applySavedAddressToCheckout(addr, showNotice = true) {
-  if (!addr) return;
-  selectedCheckoutAddressId = addr.id;
-  stopGpsWatch();
-  initCheckoutLeafletMap();
-  await setCheckoutPin(addr.lat, addr.lng, false, null, true);
-  setCheckoutGpsPill('locked', `Saved: ${addr.label}`);
-
+async function selectCheckoutDeliveryZone(zoneId) {
+  const z = (deliveryZones || []).find(item => item.id === zoneId);
+  if (!z) return;
   const addrEl = document.getElementById('coAddress');
-  const landmarkEl = document.getElementById('coLandmark');
+  if (addrEl) {
+    const cur = addrEl.value.trim();
+    if (!cur || !cur.toLowerCase().includes(z.name.toLowerCase())) {
+      addrEl.value = `${z.name}, Biratnagar`;
+    }
+  }
+  if (z.center_lat !== null && z.center_lat !== undefined && z.center_lng !== null && z.center_lng !== undefined && Number.isFinite(Number(z.center_lat)) && Number.isFinite(Number(z.center_lng))) {
+    initCheckoutLeafletMap();
+    await setCheckoutPin(Number(z.center_lat), Number(z.center_lng), false, null);
+    setCheckoutGpsPill('locked', `${z.name} (${formatRs(z.charge)})`);
+  }
+  updateCartSummaryOnly();
+  updateCartBadges();
+  renderCheckoutDeliveryZoneChips();
+  showToast(`Delivery area set to ${z.name} (${formatRs(z.charge)}).`, 'success', 'Delivery Address Set');
+}
+
+function renderCheckoutSavedAddressChips() {
+  const row = document.getElementById('coSavedAddrChips');
+  if (!row) return;
+  const list = getCustomerSavedAddresses();
+  if (!currentUser || list.length === 0) {
+    row.classList.add('hidden');
+    row.innerHTML = '';
+    return;
+  }
+  row.classList.remove('hidden');
+  row.innerHTML = list.map((a, idx) => `
+    <button type="button" class="chip" onclick="applySavedAddressToCheckout(${idx})">
+      <i class="fa-solid ${a.label.toLowerCase().includes('work') || a.label.toLowerCase().includes('office') ? 'fa-briefcase' : 'fa-house'}"></i>
+      ${escapeHtml(a.label)}
+    </button>
+  `).join('');
+}
+
+async function applySavedAddressToCheckout(idx) {
+  const list = getCustomerSavedAddresses();
+  const a = list[idx];
+  if (!a) return;
+  const addrEl = document.getElementById('coAddress');
+  const lmEl = document.getElementById('coLandmark');
   const noteEl = document.getElementById('coLocationNote');
-  if (addrEl) addrEl.value = addr.address;
-  if (landmarkEl) landmarkEl.value = addr.landmark || '';
-  if (noteEl) noteEl.value = addr.location_note || '';
-
-  const readout = document.getElementById('coCoordReadout');
-  if (readout) {
-    readout.innerHTML = `<i class="fa-solid fa-location-dot" style="color:var(--crimson);"></i> <strong>${escapeHtml(addr.address)}</strong> — drag pin or tap map to adjust doorstep`;
+  if (addrEl) addrEl.value = a.address || '';
+  if (lmEl && a.landmark) lmEl.value = a.landmark;
+  if (noteEl && a.note) noteEl.value = a.note;
+  if (Number.isFinite(Number(a.lat)) && Number.isFinite(Number(a.lng))) {
+    initCheckoutLeafletMap();
+    await setCheckoutPin(Number(a.lat), Number(a.lng), false, null);
+    setCheckoutGpsPill('locked', `${a.label}: ${a.address}`);
   }
-
-  if (addr.landmark || addr.location_note) {
-    const box = document.getElementById('coAddLocBox');
-    const icon = document.getElementById('coAddLocIcon');
-    if (box) box.classList.remove('hidden');
-    if (icon) icon.className = 'fa-solid fa-minus-circle';
-  }
-
-  renderCheckoutSavedAddresses();
-  if (showNotice) showToast(`Using saved address "${addr.label}".`, 'success');
-}
-
-async function selectSavedAddressInCheckout(addressId) {
-  const addr = savedAddresses.find(a => a.id === addressId);
-  if (addr) await applySavedAddressToCheckout(addr, true);
-}
-
-function openAddressModalFromCheckout() {
-  if (!currentUser) return openAuthModal(true);
-  const currentAddr = (document.getElementById('coAddress')?.value || '').trim();
-  const currentLandmark = (document.getElementById('coLandmark')?.value || '').trim();
-  const currentNote = (document.getElementById('coLocationNote')?.value || '').trim();
-  const kLat = Number(storeSettings.kitchen_lat ?? 26.5294);
-  const kLng = Number(storeSettings.kitchen_lng ?? 87.2799);
-  openAddressModal(null, true, {
-    label: savedAddresses.length === 0 ? 'Home' : 'Other',
-    address: currentAddr,
-    lat: coSelectedLat ?? kLat,
-    lng: coSelectedLng ?? kLng,
-    landmark: currentLandmark,
-    location_note: currentNote
-  });
+  updateCartSummaryOnly();
+  updateCartBadges();
+  renderCheckoutDeliveryZoneChips();
+  showToast(`Delivery address set to "${a.label}".`, 'success', 'Delivery Address Set');
 }
 
 /* ==========================================================================
@@ -1155,8 +1475,17 @@ function setCheckoutMapStyle(mode) {
     coStreetLayer.addTo(coMap);
     coMapIsSat = false;
   }
-  document.getElementById('coStyleStreetBtn')?.classList.toggle('active', !coMapIsSat);
-  document.getElementById('coStyleSatBtn')?.classList.toggle('active', coMapIsSat);
+  const btn = document.getElementById('coMapStyleToggleBtn');
+  const icon = document.getElementById('coMapStyleIcon');
+  if (btn) {
+    btn.classList.toggle('is-sat', coMapIsSat);
+    const lbl = coMapIsSat ? 'Switch to Map View' : 'Switch to Satellite View';
+    btn.title = lbl;
+    btn.setAttribute('aria-label', lbl);
+  }
+  if (icon) {
+    icon.className = coMapIsSat ? 'fa-solid fa-map' : 'fa-solid fa-earth-asia';
+  }
 }
 
 function setCheckoutOverlay(visible, title = '', sub = '', showRetry = false) {
@@ -1197,7 +1526,14 @@ function initCheckoutLeafletMap() {
     const initLng = coSelectedLng ?? (saved ? saved.lng : kLng);
     const initZoom = (coSelectedLat !== null || saved) ? 16 : 15;
 
-    coMap = L.map(mapEl, { zoomControl: true, attributionControl: false }).setView([initLat, initLng], initZoom);
+    coMap = L.map(mapEl, {
+      zoomControl: false,
+      attributionControl: false,
+      dragging: true,
+      touchZoom: true,
+      scrollWheelZoom: true,
+      doubleClickZoom: true
+    }).setView([initLat, initLng], initZoom);
     const layers = createModernTileLayers();
     coStreetLayer = layers.street;
     coSatLayer = layers.sat;
@@ -1231,11 +1567,7 @@ function stopGpsWatch() {
   }
 }
 
-async function setCheckoutPin(lat, lng, autoReverseGeocode = true, accuracyMeters = null, keepSavedSelection = false) {
-  if (!keepSavedSelection && selectedCheckoutAddressId) {
-    selectedCheckoutAddressId = null;
-    renderCheckoutSavedAddresses();
-  }
+async function setCheckoutPin(lat, lng, autoReverseGeocode = true, accuracyMeters = null) {
   coSelectedLat = Number(lat.toFixed(6));
   coSelectedLng = Number(lng.toFixed(6));
   coSelectedAccuracy = accuracyMeters ? Math.round(accuracyMeters) : null;
@@ -1282,6 +1614,9 @@ async function setCheckoutPin(lat, lng, autoReverseGeocode = true, accuracyMeter
     const addrEl = document.getElementById('coAddress');
     const resolved = await reverseGeocodeNepal(coSelectedLat, coSelectedLng);
     if (addrEl) addrEl.value = resolved;
+    updateCartSummaryOnly();
+    updateCartBadges();
+    renderCheckoutDeliveryZoneChips();
     const readout = document.getElementById('coCoordReadout');
     if (readout) {
       readout.innerHTML = `<i class="fa-solid fa-location-dot" style="color:var(--crimson);"></i> <strong>${escapeHtml(resolved)}</strong> — drag pin or tap map to adjust doorstep`;
@@ -1406,8 +1741,6 @@ function autoDetectGpsCheckout(forceRefresh = false) {
 }
 
 function useRealGpsCheckout() {
-  selectedCheckoutAddressId = null;
-  renderCheckoutSavedAddresses();
   autoDetectGpsCheckout(true);
 }
 
@@ -1436,14 +1769,12 @@ async function pickSearchResult(lat, lng, idx) {
   const r = (window._lastGeoResults || [])[idx];
   const box = document.getElementById('coGeoResults');
   if (box) box.classList.add('hidden');
-  selectedCheckoutAddressId = null;
-  renderCheckoutSavedAddresses();
   stopGpsWatch();
   initCheckoutLeafletMap();
   const shortLabel = (r && r.display_name)
     ? r.display_name.split(',').slice(0, 3).join(', ').trim()
     : 'Selected Location';
-  await setCheckoutPin(lat, lng, false, null, true);
+  await setCheckoutPin(lat, lng, false, null);
   setCheckoutGpsPill('locked', shortLabel);
   document.getElementById('coAddress').value = shortLabel;
   const readout = document.getElementById('coCoordReadout');
@@ -1465,6 +1796,7 @@ function selectPaymentMethod(method) {
   document.querySelectorAll('#coPaymentGrid .pay-card').forEach(el => {
     el.classList.toggle('selected', el.dataset.method === method);
   });
+  renderCheckoutSavedAddressChips();
   renderPaymentExtra();
 }
 
@@ -1519,25 +1851,25 @@ function renderPaymentExtra() {
     if (activeGw?.api_ready) {
       box.innerHTML = `
         <div style="display:flex; align-items:center; gap:7px; font-weight:700; color:var(--khalti-text);">
-          <img src="assets/payments/khalti.svg" alt="Khalti" class="pay-logo-sm" style="margin:0;" />
+          <img src="assets/payments/khalti.webp" alt="Khalti" class="pay-logo-sm" style="margin:0;" />
           <span>Khalti Official Checkout — Auto QR &amp; Wallet (${activeGw.environment.toUpperCase()})</span>
         </div>
         <div style="color:var(--text-secondary); margin-top:3px; font-size:0.78rem;">Redirects to Khalti hosted page with auto-generated QR &amp; instant payment verification.</div>
       `;
     } else {
-      box.innerHTML = renderManualQrBlock('Khalti Wallet / QR', 'assets/payments/khalti.svg', 'var(--khalti-text)', 'Khalti Transaction Reference / Remarks');
+      box.innerHTML = renderManualQrBlock('Khalti Wallet / QR', 'assets/payments/khalti.webp', 'var(--khalti-text)', 'Khalti Transaction Reference / Remarks');
     }
   } else if (selectedPayment === 'mobile_bank') {
     if (activeGw?.api_ready) {
       box.innerHTML = `
         <div style="display:flex; align-items:center; gap:7px; font-weight:700; color:var(--bank-text);">
-          <img src="assets/payments/fonepay.webp" alt="Fonepay" class="pay-logo-sm" style="margin:0;" />
+          <img src="assets/payments/fonepay.png" alt="Fonepay" class="pay-logo-sm" style="margin:0;" />
           <span>Fonepay Official Checkout — Dynamic QR &amp; Any Mobile Banking (${activeGw.environment.toUpperCase()})</span>
         </div>
         <div style="color:var(--text-secondary); margin-top:3px; font-size:0.78rem;">Redirects to Fonepay with dynamic QR &amp; automatic payment verification for any Nepali bank.</div>
       `;
     } else {
-      box.innerHTML = renderManualQrBlock('Fonepay — Any Mobile Banking QR', 'assets/payments/fonepay.webp', 'var(--bank-text)', 'Fonepay / Mobile Banking Reference ID');
+      box.innerHTML = renderManualQrBlock('Fonepay — Any Mobile Banking QR', 'assets/payments/fonepay.png', 'var(--bank-text)', 'Fonepay / Mobile Banking Reference ID');
     }
   } else {
     box.innerHTML = `
@@ -1566,6 +1898,11 @@ async function submitCustomerOrder(e) {
   e.preventDefault();
   if (cart.length === 0) return;
 
+  if (!isStoreCurrentlyOpen()) {
+    showToast('Orders cannot be placed while closed. We open 9:00 PM – 4:00 AM Nepal Time.', 'error', 'Store Currently Closed');
+    return;
+  }
+
   const name = document.getElementById('coName').value.trim();
   const phoneRaw = document.getElementById('coPhone').value.trim();
   const phone = normalizeNepalPhoneClient(phoneRaw);
@@ -1573,12 +1910,12 @@ async function submitCustomerOrder(e) {
   const landmark = (document.getElementById('coLandmark')?.value || '').trim();
   const locationNote = (document.getElementById('coLocationNote')?.value || '').trim();
 
-  if (!name) return showToast('Enter your full name.', 'error');
-  if (!phone) return showToast('Enter a valid 10-digit Nepal mobile number (98/97XXXXXXXX).', 'error');
+  if (!name) return showToast('Enter your full name.', 'error', 'Missing Detail');
+  if (!phone) return showToast('Enter a valid 10-digit Nepal mobile number (98/97XXXXXXXX).', 'error', 'Invalid Phone');
   if (coSelectedLat === null || coSelectedLng === null) {
-    return showToast('Please click "Auto Detect Location" or tap the map to pin your delivery location.', 'error');
+    return showToast('Please tap Auto Detect Location or tap the map to pin your delivery address.', 'error', 'Set Delivery Location');
   }
-  if (!address) return showToast('Enter your delivery street/address.', 'error');
+  if (!address) return showToast('Enter your delivery street/address.', 'error', 'Set Delivery Address');
 
   const refInput = (document.getElementById('coPayRef')?.value || '').trim();
   let paymentDetail = paymentLabel(selectedPayment);
@@ -1587,6 +1924,7 @@ async function submitCustomerOrder(e) {
   }
 
   const btn = document.getElementById('coSubmitBtn');
+  btn.dataset.submitting = '1';
   btn.disabled = true;
   btn.innerHTML = '<span class="spinner-inline"></span> Placing Order...';
 
@@ -1607,17 +1945,19 @@ async function submitCustomerOrder(e) {
       payment_detail: paymentDetail,
       awaiting_api_redirect: willRedirectApi,
       promo_code: appliedVoucher?.code || '',
+      redeem_points: Boolean(currentUser && redeemPointsEnabled),
       rider_tip: selectedTip || 0,
       items: cart.map(c => ({ id: c.id, qty: c.qty }))
     });
 
     const placed = res.order;
-    recentOrderCodes = [placed.order_code, ...recentOrderCodes.filter(c => c !== placed.order_code)].slice(0, 8);
-    saveLocalJson(LOCAL_KEYS.RECENT_ORDERS, recentOrderCodes);
+    saveRecentTrackedOrder(placed.order_code, placed.customer_phone || '');
+    trackedOrderPhone = placed.customer_phone || '';
 
     cart = [];
     appliedVoucher = null;
     selectedTip = 0;
+    redeemPointsEnabled = false;
     const customTipEl = document.getElementById('coCustomTip');
     if (customTipEl) customTipEl.value = '';
     document.querySelectorAll('#coTipRow .tip-btn').forEach(b => b.classList.toggle('active', b.dataset.tip === '0'));
@@ -1626,7 +1966,11 @@ async function submitCustomerOrder(e) {
     updateCartBadges();
     closeModal('cartModal');
 
-    if (currentUser) await loadCurrentUserOrders();
+    if (currentUser) {
+      const { data: prof } = await sb.from('profiles').select('*').eq('id', currentUser.id).maybeSingle();
+      if (prof) currentProfile = prof;
+      await loadCurrentUserOrders();
+    }
 
     // If Owner configured API Secret Key for eSewa / Khalti / Fonepay, initiate server-signed checkout
     const activeGw = getPublicGateway(selectedPayment);
@@ -1654,134 +1998,203 @@ async function submitCustomerOrder(e) {
 
     trackedOrder = placed;
     trackedRider = null;
-    showToast(`Order ${placed.order_code} placed.`, 'success');
+    showToast(`Order ${placed.order_code} placed! Track your live delivery below.`, 'success', 'New Delivery Order');
     switchCustomerView('track');
     renderTrackedOrderResult();
   } catch (err) {
-    showToast(err.message || 'Could not place order.', 'error');
+    showToast(err.message || 'Could not place order.', 'error', 'Order Failed');
   } finally {
-    btn.disabled = false;
-    btn.innerHTML = '<i class="fa-solid fa-check"></i> Place Order';
+    delete btn.dataset.submitting;
+    updateClockUI();
   }
 }
 
 /* ==========================================================================
-   6. LIVE ORDER TRACKING (Real Map, Zero Fake Locations, Real Location Edit)
+   6. LIVE ORDER TRACKING (Security: Guests verify Order ID + Order Phone)
    ========================================================================== */
-function getTrackStatusCopy(status) {
-  const map = {
-    placed: {
-      title: 'Order Received',
-      sub: 'Waiting for Khante Pinte kitchen to confirm your order.'
-    },
-    confirmed: {
-      title: 'Order Confirmed',
-      sub: 'Your order is confirmed and queued for fresh preparation.'
-    },
-    preparing: {
-      title: 'Cooking Fresh Now',
-      sub: 'Our kitchen is preparing your food hot & fresh.'
-    },
-    assigned: {
-      title: 'Rider Assigned',
-      sub: 'Your delivery rider is picking up your order from the kitchen.'
-    },
-    out_for_delivery: {
-      title: 'Rider Is On The Way!',
-      sub: 'Your order is zooming toward your delivery pin.'
-    },
-    delivered: {
-      title: 'Order Delivered!',
-      sub: 'Delivered to your doorstep. Enjoy your meal from Khante Pinte!'
-    },
-    cancelled: {
-      title: 'Order Cancelled',
-      sub: 'This order has been cancelled.'
-    }
-  };
-  return map[status] || { title: 'Tracking Order', sub: 'Checking live order updates.' };
+function getRecentOrderEntries() {
+  const list = Array.isArray(recentOrderCodes) ? recentOrderCodes : [];
+  return list
+    .map(item => {
+      if (typeof item === 'string') return { code: item.trim().toUpperCase(), phone: '' };
+      if (item && typeof item === 'object' && item.code) {
+        return { code: String(item.code).trim().toUpperCase(), phone: String(item.phone || '').trim() };
+      }
+      return null;
+    })
+    .filter(Boolean);
 }
 
-function renderTrackHeroAnimation(title, sub, isLoading = false) {
-  return `
-    <div class="track-empty-hero ${isLoading ? 'is-loading' : ''}">
-      <div class="track-empty-scene" aria-hidden="true">
-        <div class="track-empty-road"></div>
-        <div class="track-cruise-rider">
-          <div class="track-rider-sprite-wrap">
-            <div class="track-rider-wind">
-              <span></span><span></span><span></span>
-            </div>
-            <img src="assets/delivery-rider.png" alt="Khante Pinte delivery rider" class="track-rider-img" />
-          </div>
-          <div class="track-rider-shadow"></div>
-        </div>
-      </div>
-      <div class="track-empty-title">${title}</div>
-      <p class="track-empty-sub">${sub}</p>
-    </div>
-  `;
+function saveRecentTrackedOrder(code, phone = '') {
+  const normCode = String(code || '').trim().toUpperCase();
+  if (!normCode) return;
+  const existing = getRecentOrderEntries();
+  const prevMatch = existing.find(e => e.code === normCode);
+  const savedPhone = String(phone || prevMatch?.phone || '').trim();
+  const next = [{ code: normCode, phone: savedPhone }, ...existing.filter(e => e.code !== normCode)].slice(0, 8);
+  recentOrderCodes = next;
+  saveLocalJson(LOCAL_KEYS.RECENT_ORDERS, recentOrderCodes);
+}
+
+function getSavedPhoneForCode(code) {
+  const normCode = String(code || '').trim().toUpperCase();
+  if (!normCode) return '';
+  const match = getRecentOrderEntries().find(e => e.code === normCode);
+  return match?.phone || '';
+}
+
+function updateTrackSecurityUI() {
+  const formEl = document.querySelector('#view-track .track-form');
+  const phoneWrap = document.getElementById('trackPhoneWrap');
+  const phoneLabel = document.getElementById('trackPhoneLabel');
+  const phoneInput = document.getElementById('trackPhoneInput');
+  const noteEl = document.getElementById('trackSecurityNote');
+  const subEl = document.getElementById('trackSubtitle');
+
+  if (currentUser) {
+    if (formEl) formEl.classList.add('is-signed-in');
+    if (phoneWrap) phoneWrap.classList.add('hidden');
+    if (phoneInput) phoneInput.value = '';
+    if (subEl) subEl.textContent = 'Enter your Order ID (e.g. KP-4821) to track your live delivery.';
+    if (noteEl) {
+      noteEl.innerHTML = `<i class="fa-solid fa-circle-check" style="color:var(--open-text);"></i><span>Signed in — enter your <strong>Order ID</strong> to track your order.</span>`;
+    }
+  } else {
+    if (formEl) formEl.classList.remove('is-signed-in');
+    if (phoneWrap) phoneWrap.classList.remove('hidden');
+    if (phoneLabel) phoneLabel.innerHTML = 'Order Phone Number <span class="req">*</span>';
+    if (phoneInput) phoneInput.placeholder = '98XXXXXXXX (same number used to order)';
+    if (subEl) subEl.textContent = 'Enter your Order ID and the same phone number used when ordering.';
+    if (noteEl) {
+      noteEl.innerHTML = `<i class="fa-solid fa-shield-halved"></i><span>For your security, guests must enter both their <strong>Order ID</strong> and the <strong>same phone number</strong> used when ordering.</span>`;
+    }
+  }
 }
 
 function renderRecentTrackChips() {
   const chipsEl = document.getElementById('recentTrackChips');
   if (!chipsEl) return;
 
-  const codes = new Set();
-  userOrders.forEach(o => codes.add(o.order_code));
-  recentOrderCodes.forEach(c => codes.add(c));
+  const map = new Map();
+  userOrders.forEach(o => {
+    if (o?.order_code) map.set(o.order_code.toUpperCase(), { code: o.order_code.toUpperCase(), phone: o.customer_phone || '', own: true });
+  });
+  getRecentOrderEntries().forEach(e => {
+    if (!map.has(e.code)) map.set(e.code, { code: e.code, phone: e.phone || '', own: false });
+  });
 
-  const list = Array.from(codes).slice(0, 8);
+  const list = Array.from(map.values()).slice(0, 8);
   if (list.length === 0) {
     chipsEl.innerHTML = '';
     return;
   }
 
-  chipsEl.innerHTML = `<span class="track-chips-label">Recent</span>` + list.map(code => `
-    <button class="chip ${trackedOrder?.order_code === code ? 'active' : ''}" onclick="fetchTrackedOrder('${escapeHtml(code)}')">
-      ${escapeHtml(code)}
+  chipsEl.innerHTML = list.map(entry => `
+    <button type="button" class="chip ${trackedOrder?.order_code === entry.code ? 'active' : ''}" onclick="selectRecentTrackChip('${escapeHtml(entry.code)}')">
+      ${escapeHtml(entry.code)}
     </button>
   `).join('');
 }
 
+async function selectRecentTrackChip(code) {
+  const normCode = String(code || '').trim().toUpperCase();
+  const isOwn = userOrders.some(o => o.order_code?.toUpperCase() === normCode);
+  const savedPhone = getSavedPhoneForCode(normCode);
+  const codeIn = document.getElementById('trackSearchInput');
+  const phoneIn = document.getElementById('trackPhoneInput');
+  if (codeIn) codeIn.value = normCode;
+  if (phoneIn && savedPhone) phoneIn.value = savedPhone.replace(/^\+977/, '');
+
+  if (!currentUser && !savedPhone && !isOwn) {
+    showToast(`Enter the phone number used for ${normCode} to track this order.`, 'info', 'Phone Verification Required');
+    phoneIn?.focus();
+    return;
+  }
+  await fetchTrackedOrder(normCode, false, savedPhone);
+}
+
 async function renderTrackView() {
+  updateTrackSecurityUI();
   renderRecentTrackChips();
   if (trackedOrder) {
     renderTrackedOrderResult();
     return;
   }
-  const firstCode = userOrders[0]?.order_code || recentOrderCodes[0];
-  if (firstCode) {
-    await fetchTrackedOrder(firstCode);
+  const ownFirst = userOrders[0]?.order_code || '';
+  const recentFirst = getRecentOrderEntries().find(e => e.phone);
+  if (ownFirst) {
+    await fetchTrackedOrder(ownFirst);
+  } else if (recentFirst) {
+    const phoneIn = document.getElementById('trackPhoneInput');
+    if (phoneIn && !phoneIn.value) phoneIn.value = recentFirst.phone.replace(/^\+977/, '');
+    await fetchTrackedOrder(recentFirst.code, false, recentFirst.phone);
   } else {
-    document.getElementById('trackerResultArea').innerHTML = renderTrackHeroAnimation(
-      'Ready to Track Your Delivery',
-      'Enter your Order ID (e.g. KP-4821) or phone number above to follow your food from kitchen to doorstep.'
-    );
+    document.getElementById('trackerResultArea').innerHTML = `
+      <div class="empty-state">
+        <i class="fa-solid fa-shield-halved"></i>
+        ${currentUser
+          ? 'Enter your Order ID (e.g. KP-4821) above to track your delivery.'
+          : 'Enter both your <strong>Order ID (e.g. KP-4821)</strong> and the <strong>phone number used to order</strong> above to track your delivery.'}
+      </div>
+    `;
   }
 }
 
 async function searchOrderToTrack() {
-  const q = (document.getElementById('trackSearchInput')?.value || '').trim();
-  if (!q) return showToast('Enter an Order ID or phone number.', 'error');
-  await fetchTrackedOrder(q);
+  const code = (document.getElementById('trackSearchInput')?.value || '').trim().toUpperCase();
+  if (!code || !code.startsWith('KP-')) {
+    document.getElementById('trackSearchInput')?.focus();
+    return showToast('Enter a valid Order ID (e.g. KP-4821).', 'error', 'Order ID Required');
+  }
+  if (currentUser) {
+    await fetchTrackedOrder(code, false, '');
+    return;
+  }
+  const phone = (document.getElementById('trackPhoneInput')?.value || '').trim();
+  const normPhone = normalizeNepalPhoneClient(phone);
+  if (!normPhone) {
+    document.getElementById('trackPhoneInput')?.focus();
+    return showToast('For security, please enter the 10-digit phone number used to place this order.', 'error', 'Phone Verification Required');
+  }
+  await fetchTrackedOrder(code, false, phone);
 }
 
-async function fetchTrackedOrder(query, silent = false) {
+async function fetchTrackedOrder(query, silent = false, phoneOverride = '') {
+  const code = String(query || '').trim().toUpperCase();
   const area = document.getElementById('trackerResultArea');
   if (!silent && area) {
-    area.innerHTML = renderTrackHeroAnimation(
-      'Checking Live Order Status...',
-      'Fetching the latest kitchen & delivery updates for your order.',
-      true
-    );
+    area.innerHTML = `<div class="empty-state"><i class="fa-solid fa-spinner fa-spin"></i>Verifying &amp; fetching live order status...</div>`;
   }
+  const phoneInputVal = currentUser ? '' : (document.getElementById('trackPhoneInput')?.value || '').trim();
+  const savedForCode = currentUser ? '' : getSavedPhoneForCode(code);
+  const phoneToSend = currentUser
+    ? ''
+    : String(
+        phoneOverride ||
+        (trackedOrder?.order_code === code ? trackedOrderPhone : '') ||
+        phoneInputVal ||
+        savedForCode ||
+        ''
+      ).trim();
+
   try {
-    const res = await callKhanteApi({ action: 'track_order', query });
+    const res = await callKhanteApi({
+      action: 'track_order',
+      order_code: code,
+      query: code,
+      phone: phoneToSend
+    });
     trackedOrder = res.order;
     trackedRider = res.rider || null;
+    trackedOrderPhone = phoneToSend || trackedOrder.customer_phone || '';
+    saveRecentTrackedOrder(trackedOrder.order_code, trackedOrderPhone);
+
     const input = document.getElementById('trackSearchInput');
+    const phoneEl = document.getElementById('trackPhoneInput');
     if (input && !silent) input.value = trackedOrder.order_code;
+    if (phoneEl && !silent && !currentUser && trackedOrderPhone) {
+      phoneEl.value = trackedOrderPhone.replace(/^\+977/, '');
+    }
     renderRecentTrackChips();
     renderTrackedOrderResult();
   } catch (err) {
@@ -1789,33 +2202,13 @@ async function fetchTrackedOrder(query, silent = false) {
       trackedOrder = null;
       trackedRider = null;
       if (area) {
-        area.innerHTML = renderTrackHeroAnimation(
-          'Order Not Found',
-          escapeHtml(err.message || 'We could not find an order matching that ID or phone number.')
-        );
+        area.innerHTML = `<div class="empty-state"><i class="fa-solid fa-shield-halved" style="color:var(--crimson);"></i>${escapeHtml(err.message)}</div>`;
+      }
+      if (!currentUser && String(err.message || '').toLowerCase().includes('phone')) {
+        document.getElementById('trackPhoneInput')?.focus();
       }
     }
   }
-}
-
-function formatTrackPaymentPill(order) {
-  const detail = String(order.payment_detail || '').trim();
-  if (order.payment_paid) {
-    const suffix = detail ? ` • ${escapeHtml(detail)}` : '';
-    return `<span class="track-pay-pill" style="color:var(--open-text); border-color:var(--open-border); background-color:var(--open-bg);"><i class="fa-solid fa-circle-check"></i> Paid${suffix}</span>`;
-  }
-  if (order.payment_method === 'cod') {
-    const cleanCod = (!detail || detail.toLowerCase() === 'cash on delivery')
-      ? 'Cash on Delivery'
-      : escapeHtml(detail);
-    return `<span class="track-pay-pill" style="color:var(--crimson);"><i class="fa-solid fa-money-bill-wave"></i> ${cleanCod}</span>`;
-  }
-  if (order.payment_status === 'pending_verification') {
-    const suffix = detail ? ` • ${escapeHtml(detail)}` : '';
-    return `<span class="track-pay-pill" style="color:var(--amber);"><i class="fa-regular fa-clock"></i> Verifying${suffix}</span>`;
-  }
-  const suffix = detail ? ` • ${escapeHtml(detail)}` : '';
-  return `<span class="track-pay-pill" style="color:var(--closed); border-color:var(--closed-border); background-color:var(--closed-bg);"><i class="fa-solid fa-circle-exclamation"></i> Unpaid${suffix}</span>`;
 }
 
 function renderTrackedOrderResult() {
@@ -1825,185 +2218,106 @@ function renderTrackedOrderResult() {
   const order = trackedOrder;
   const rider = trackedRider;
   const currentIdx = ORDER_STATUSES.findIndex(s => s.key === order.status);
-  const safeIdx = currentIdx >= 0 ? currentIdx : 0;
-  const pct = order.status === 'cancelled' ? 0 : (ORDER_STATUSES[safeIdx]?.pct || 15);
-  const isDelivered = order.status === 'delivered';
-  const isCancelled = order.status === 'cancelled';
-  const isFast = order.status === 'out_for_delivery' || order.status === 'assigned';
-  const isIdle = !isDelivered && !isCancelled && !isFast;
-  const statusCopy = getTrackStatusCopy(order.status);
+  const pct = order.status === 'cancelled' ? 0 : (ORDER_STATUSES[currentIdx]?.pct || 15);
   const canEditLocation = ['placed', 'confirmed', 'preparing', 'assigned'].includes(order.status);
   const gmapsUrl = `https://www.google.com/maps?q=${order.lat},${order.lng}`;
 
-  const kLat = Number(storeSettings.kitchen_lat ?? 26.5294);
-  const kLng = Number(storeSettings.kitchen_lng ?? 87.2799);
-  const distKm = (order.lat != null && order.lng != null) ? haversineKmClient(kLat, kLng, order.lat, order.lng) : null;
-  const distText = (distKm !== null && distKm <= 25) ? `${distKm.toFixed(1)} km` : '';
-
-  const stageClasses = [
-    'track-stage',
-    isIdle ? 'is-idle' : '',
-    isFast ? 'is-fast' : '',
-    isDelivered ? 'is-delivered' : ''
-  ].filter(Boolean).join(' ');
-
-  const heroCardClasses = [
-    'track-hero-card',
-    isDelivered ? 'is-delivered' : '',
-    isCancelled ? 'is-cancelled' : ''
-  ].filter(Boolean).join(' ');
-
   area.innerHTML = `
-    <div class="track-stack">
-      <!-- HERO LIVE ORDER CARD -->
-      <div class="${heroCardClasses}">
-        <div class="track-hero-top">
-          <div>
-            <div class="track-order-id-row">
-              <strong class="track-order-code">${escapeHtml(order.order_code)}</strong>
-              <span class="status-pill status-${order.status}">${order.status.replace(/_/g, ' ')}</span>
-              ${order.is_preorder ? `<span class="origin-tag">Pre-Order 9 PM</span>` : ''}
-            </div>
-            <div class="track-order-time">
-              <i class="fa-regular fa-clock"></i>
-              <span>${formatOrderTime(order.created_at)}</span>
-            </div>
+    <div class="order-card">
+      <div class="order-head">
+        <div>
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <strong style="font-family:var(--font-display); font-size:1.35rem; color:var(--crimson);">${escapeHtml(order.order_code)}</strong>
+            <span class="status-pill status-${order.status}">${order.status.replace(/_/g, ' ')}</span>
+            ${order.is_preorder ? `<span class="origin-tag">Pre-Order 9 PM</span>` : ''}
           </div>
-          <button type="button" class="track-refresh-btn" title="Refresh live status" aria-label="Refresh live status" onclick="fetchTrackedOrder('${escapeHtml(order.order_code)}')">
-            <i class="fa-solid fa-rotate-right"></i>
-          </button>
-        </div>
-
-        <div class="track-payment-strip">
-          <div class="track-strip-total">
-            <span class="track-strip-total-label">Total</span>
-            <strong class="track-order-total">${formatRs(order.total)}</strong>
+          <div style="font-size:0.76rem; color:var(--text-muted); margin-top:2px;">
+            ${formatOrderTime(order.created_at)} • ETA: <strong style="color:var(--cream);">${escapeHtml(order.eta)}</strong>
           </div>
-          ${formatTrackPaymentPill(order)}
         </div>
-
-        ${isCancelled
-          ? `<div class="note-box" style="border-left-color:var(--closed);"><i class="fa-solid fa-ban" style="color:var(--closed); margin-right:6px;"></i>This order has been cancelled.</div>`
-          : `
-            <div class="${stageClasses}">
-              <div class="track-stage-head">
-                <div>
-                  <div class="track-stage-headline">${statusCopy.title}</div>
-                  <div class="track-stage-sub">${statusCopy.sub}</div>
-                </div>
-                <div class="track-eta-chip">
-                  <span class="track-eta-label">${isDelivered ? 'Status' : 'Est. Time'}</span>
-                  <span class="track-eta-value">${isDelivered ? 'Delivered' : escapeHtml(order.eta)}</span>
-                </div>
-              </div>
-
-              <div class="track-road-diorama">
-                <div class="track-diorama-top">
-                  <span class="track-pct-pill">${pct}% Complete</span>
-                  ${distText ? `<span class="track-dist-pill"><i class="fa-solid fa-route"></i> ${distText}</span>` : ''}
-                </div>
-
-                <div class="track-road-scene">
-                  <div class="track-rider-actor" style="--rider-pos:${pct}%;">
-                    <div class="track-rider-sprite-wrap">
-                      <div class="track-rider-wind" aria-hidden="true">
-                        <span></span><span></span><span></span>
-                      </div>
-                      <img src="assets/delivery-rider.png" alt="Delivery rider" class="track-rider-img" />
-                    </div>
-                    <div class="track-rider-shadow"></div>
-                  </div>
-
-                  <div class="track-road-track">
-                    <div class="track-road-dashes"></div>
-                    <div class="track-road-fill" style="--rider-pos:${pct}%;"></div>
-                    <span class="track-endpoint-dot start" aria-hidden="true"></span>
-                    <span class="track-endpoint-dot end" aria-hidden="true"></span>
-                  </div>
-                </div>
-
-                <div class="track-road-labels">
-                  <span class="track-road-end"><i class="fa-solid fa-store"></i> Khante Pinte</span>
-                  <span class="track-road-end"><i class="fa-solid fa-house"></i> Your Pin</span>
-                </div>
-              </div>
+        <div style="text-align:right;">
+          <strong style="font-size:1.05rem; color:var(--amber);">${formatRs(order.total)}</strong>
+          <div style="font-size:0.74rem; color:${order.payment_paid ? 'var(--open-text)' : (order.payment_status === 'failed' ? 'var(--closed)' : 'var(--amber)')}; font-weight:600;">
+            ${order.payment_paid
+              ? `<i class="fa-solid fa-circle-check"></i> Confirmed Paid • ${escapeHtml(order.payment_detail)}`
+              : order.payment_method === 'cod'
+                ? `<i class="fa-solid fa-money-bill-wave"></i> Cash on Delivery • ${escapeHtml(order.payment_detail)}`
+                : order.payment_status === 'pending_verification'
+                  ? `<i class="fa-solid fa-hourglass-half"></i> Pending Verification • ${escapeHtml(order.payment_detail)}`
+                  : `<i class="fa-solid fa-circle-exclamation"></i> Unpaid • ${escapeHtml(order.payment_detail)}`
+            }
+          </div>
+          ${Number(order.reward_points_earned || 0) > 0 ? `
+            <div style="font-size:0.72rem; color:${order.status === 'delivered' ? 'var(--open-text)' : 'var(--amber)'}; font-weight:700; margin-top:2px;">
+              <i class="fa-solid fa-award"></i> +${formatPoints(order.reward_points_earned)} Reward Pts ${order.status === 'delivered' ? '(Credited)' : '(Credited upon delivery)'}
             </div>
-          `
-        }
+          ` : ''}
+        </div>
       </div>
 
-      ${!isCancelled ? `
-        <!-- CONNECTED ORDER TIMELINE -->
-        <div class="track-timeline-card">
-          <div class="track-section-head">
-            <span class="track-section-title"><i class="fa-solid fa-list-check"></i> Order Progress</span>
-            <span class="track-step-counter">Step ${safeIdx + 1} of ${ORDER_STATUSES.length}</span>
-          </div>
-          <div class="track-timeline">
-            ${ORDER_STATUSES.map((st, i) => {
-              const isDone = i < safeIdx;
-              const isCurr = i === safeIdx;
-              const cls = isDone ? 'done' : (isCurr ? 'current' : '');
-              const stepHint = isCurr ? getTrackStatusCopy(st.key).sub : '';
-              return `
-                <div class="tl-step ${cls}">
-                  <div class="tl-node"><i class="fa-solid ${isDone ? 'fa-check' : st.icon}"></i></div>
-                  <div class="tl-body">
-                    <div>
-                      <div class="tl-label">${st.label}</div>
-                      ${stepHint ? `<div class="tl-hint">${stepHint}</div>` : ''}
-                    </div>
-                    ${isDone ? `<span class="tl-badge done">Done</span>` : (isCurr ? `<span class="tl-badge current">Active</span>` : '')}
+      ${order.status === 'cancelled'
+        ? `<div class="note-box cancel-reason-box">
+             <strong><i class="fa-solid fa-circle-xmark"></i> Order Cancelled</strong>
+             ${order.cancel_reason ? `<div class="cancel-reason-text">Note from Restaurant: ${escapeHtml(order.cancel_reason)}</div>` : ''}
+           </div>`
+        : (() => {
+            const isDelivered = order.status === 'delivered';
+            const isMoving = ['assigned', 'out_for_delivery'].includes(order.status);
+            const stageClass = isDelivered ? 'is-delivered' : (isMoving ? 'is-moving' : 'is-cruising');
+            const clampedPct = Math.max(10, Math.min(96, pct));
+            return `
+              <div class="route-box">
+                <div class="route-header">
+                  <span class="route-endpoint"><i class="fa-solid fa-store"></i> Khante Pinte</span>
+                  <span class="route-status-text ${isDelivered ? 'delivered' : ''}">${ORDER_STATUSES[currentIdx]?.label || 'Processing'}</span>
+                  <span class="route-endpoint"><i class="fa-solid fa-house"></i> Your Doorstep</span>
+                </div>
+                <div class="route-stage ${stageClass}">
+                  <div class="route-road">
+                    <div class="route-road-dashes"></div>
+                    <div class="route-fill" style="width:${pct}%;"></div>
+                  </div>
+                  <div class="route-rider" style="left:${isDelivered ? 94 : clampedPct}%;">
+                    <img src="assets/rider-scooter.png?v=2" alt="Delivery Rider" class="route-scooter-img" />
                   </div>
                 </div>
-              `;
-            }).join('')}
-          </div>
-        </div>
-      ` : ''}
+              </div>
 
-      <!-- ASSIGNED RIDER -->
-      <div class="track-rider-card ${rider ? '' : 'waiting'}">
-        ${rider
-          ? `
-            <div class="track-rider-info">
-              <div class="track-rider-avatar">
-                <img src="assets/delivery-rider.png" alt="Rider" />
+              <div class="steps-grid">
+                ${ORDER_STATUSES.map((st, i) => {
+                  const cls = i < currentIdx ? 'done' : (i === currentIdx ? 'current' : '');
+                  return `
+                    <div class="step-card ${cls}">
+                      <div class="step-icon"><i class="fa-solid ${i < currentIdx ? 'fa-check' : st.icon}"></i></div>
+                      <div class="step-label">${st.label}</div>
+                    </div>
+                  `;
+                }).join('')}
               </div>
-              <div>
-                <div style="font-weight:700; font-size:0.9rem; color:var(--cream);">${escapeHtml(rider.full_name)}</div>
-                <div style="font-size:0.75rem; color:var(--text-muted);">${escapeHtml(rider.vehicle)} • Verified Rider</div>
-              </div>
-            </div>
-            <a href="tel:${escapeHtml(rider.phone)}" class="btn btn-outline btn-sm track-rider-call">
-              <i class="fa-solid fa-phone"></i> Call ${escapeHtml(rider.phone)}
-            </a>
-          `
-          : `<div style="font-size:0.8rem; color:var(--text-muted); display:flex; align-items:center; gap:9px;"><i class="fa-solid fa-motorcycle" style="color:var(--crimson);"></i> Waiting for Khante Pinte to assign a verified rider...</div>`
-        }
-      </div>
+            `;
+          })()
+      }
+
+      ${order.status === 'delivered' ? renderInlineOrderReviewCard(order) : ''}
 
       <!-- REAL PINNED LOCATION MAP -->
-      <div class="track-map-card">
-        <div class="track-map-head">
-          <div class="track-map-title">
-            <i class="fa-solid fa-map-location-dot"></i>
-            <span>${escapeHtml(order.location_address)}</span>
-          </div>
-          <div class="track-map-actions">
+      <div>
+        <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px;">
+          <strong style="font-size:0.78rem; text-transform:uppercase; color:var(--text-muted);">
+            <i class="fa-solid fa-map-location-dot"></i> Delivery Location — ${escapeHtml(order.location_address)}
+          </strong>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
             <a href="${gmapsUrl}" target="_blank" rel="noopener" class="btn btn-ghost btn-sm">
               <i class="fa-solid fa-arrow-up-right-from-square"></i> Google Maps
             </a>
             ${canEditLocation ? `
               <button type="button" class="btn btn-outline btn-sm" onclick="toggleTrackLocationEditor()">
-                <i class="fa-solid fa-location-crosshairs"></i> Update Pin
+                <i class="fa-solid fa-location-crosshairs"></i> Update Location
               </button>
             ` : ''}
           </div>
         </div>
-        <div class="map-shell">
-          <div id="trackLeafletMap" class="leaflet-map-container track-map"></div>
-        </div>
+        <div id="trackLeafletMap" class="leaflet-map-container track-map"></div>
       </div>
 
       <!-- LOCATION UPDATE DRAWER -->
@@ -2025,29 +2339,49 @@ function renderTrackedOrderResult() {
         </div>
       </div>
 
+      <!-- ASSIGNED RIDER -->
+      <div class="rider-row" style="margin:0;">
+        ${rider
+          ? `
+            <div style="display:flex; align-items:center; gap:10px;">
+              <div class="avatar-circle"><i class="fa-solid fa-motorcycle"></i></div>
+              <div>
+                <div style="font-weight:700; font-size:0.88rem;">
+                  ${escapeHtml(rider.full_name)}
+                  ${rider.rating ? `<span class="rider-rating-badge"><i class="fa-solid fa-star"></i> ${Number(rider.rating).toFixed(1)}</span>` : ''}
+                </div>
+                <div style="font-size:0.76rem; color:var(--text-muted);">${escapeHtml(rider.vehicle)}</div>
+              </div>
+            </div>
+            <a href="tel:${escapeHtml(rider.phone)}" class="btn btn-outline btn-sm">
+              <i class="fa-solid fa-phone"></i> ${escapeHtml(rider.phone)}
+            </a>
+          `
+          : `<div style="font-size:0.82rem; color:var(--text-muted);"><i class="fa-solid fa-motorcycle"></i> Waiting for Owner to assign a verified rider...</div>`
+        }
+      </div>
+
       <!-- ADDRESS & ITEMS -->
-      <div class="track-meta-grid">
-        <div class="track-detail-card">
-          <div class="track-detail-heading"><i class="fa-solid fa-user"></i> Delivery Details</div>
-          <div><strong style="color:var(--cream);">${escapeHtml(order.customer_name)}</strong> • ${escapeHtml(order.customer_phone)}</div>
-          <div><i class="fa-solid fa-location-dot" style="color:var(--crimson); margin-right:4px;"></i>${escapeHtml(order.location_address)}</div>
+      <div class="meta-grid">
+        <div>
+          <strong style="font-size:0.74rem; color:var(--text-muted); text-transform:uppercase;">Delivery Details</strong>
+          <div style="margin-top:4px;"><strong>${escapeHtml(order.customer_name)}</strong> (${escapeHtml(order.customer_phone)})</div>
+          <div><i class="fa-solid fa-location-dot" style="color:var(--crimson);"></i> ${escapeHtml(order.location_address)}</div>
           ${(order.landmark || order.location_note) ? `
-            <div class="note-box" style="margin-top:2px;">
+            <div class="note-box" style="margin-top:6px;">
               ${order.landmark ? `<strong>Landmark:</strong> ${escapeHtml(order.landmark)}<br/>` : ''}
               ${order.location_note ? `<strong>Note:</strong> ${escapeHtml(order.location_note)}` : ''}
             </div>
           ` : ''}
         </div>
-        <div class="track-detail-card">
-          <div class="track-detail-heading"><i class="fa-solid fa-receipt"></i> Order Summary</div>
-          <div class="track-items-list">
-            ${(order.items || []).map(it => `<div class="track-item-row"><span><span class="track-qty-pill">${it.qty}×</span>${escapeHtml(it.name)}</span><span>${formatRs(it.price * it.qty)}</span></div>`).join('')}
-            <div class="track-bill-divider"></div>
-            <div class="track-item-row"><span>Delivery Charge</span><span>${formatRs(order.delivery_fee)}</span></div>
-            ${Number(order.discount || 0) > 0 ? `<div class="track-item-row" style="color:var(--open-text);"><span>Voucher${order.voucher_code ? ` (${escapeHtml(order.voucher_code)})` : ''}</span><span>- ${formatRs(order.discount)}</span></div>` : ''}
-            ${Number(order.rider_tip || 0) > 0 ? `<div class="track-item-row" style="color:var(--crimson);"><span><i class="fa-solid fa-heart"></i> Tip to Rider</span><span>+ ${formatRs(order.rider_tip)}</span></div>` : ''}
-            <div class="track-bill-divider"></div>
-            <div class="track-bill-total"><span>Total</span><span style="color:var(--crimson);">${formatRs(order.total)}</span></div>
+        <div>
+          <strong style="font-size:0.74rem; color:var(--text-muted); text-transform:uppercase;">
+            Order Items • Delivery Charge: ${formatRs(order.delivery_fee)}
+          </strong>
+          <div style="margin-top:4px; display:flex; flex-direction:column; gap:3px;">
+            ${(order.items || []).map(it => `<div style="display:flex; justify-content:space-between;"><span>${it.qty}× ${escapeHtml(it.name)}</span><span>${formatRs(it.price * it.qty)}</span></div>`).join('')}
+            ${Number(order.discount || 0) > 0 ? `<div style="display:flex; justify-content:space-between; color:var(--open-text);"><span>Voucher${order.voucher_code ? ` (${escapeHtml(order.voucher_code)})` : ''}</span><span>- ${formatRs(order.discount)}</span></div>` : ''}
+            ${Number(order.rider_tip || 0) > 0 ? `<div style="display:flex; justify-content:space-between; color:var(--crimson);"><span><i class="fa-solid fa-heart"></i> Tip to Rider</span><span>+ ${formatRs(order.rider_tip)}</span></div>` : ''}
           </div>
         </div>
       </div>
@@ -2065,27 +2399,38 @@ function mountTrackedOrderMap(lat, lng, label) {
     trackMap.remove();
     trackMap = null;
   }
-  trackMap = L.map(el, { zoomControl: true, attributionControl: false }).setView([lat, lng], 16);
+  trackMap = L.map(el, {
+    zoomControl: false,
+    attributionControl: false,
+    dragging: true,
+    touchZoom: true,
+    scrollWheelZoom: true,
+    doubleClickZoom: true
+  }).setView([lat, lng], 16);
   const { street } = createModernTileLayers();
   street.addTo(trackMap);
 
   const kLat = Number(storeSettings.kitchen_lat ?? 26.5294);
   const kLng = Number(storeSettings.kitchen_lng ?? 87.2799);
-  L.marker([kLat, kLng], { icon: createKitchenPinIcon() }).addTo(trackMap).bindPopup('<strong>Khante Pinte Kitchen</strong>');
+  L.marker([kLat, kLng], { icon: createKitchenPinIcon() }).addTo(trackMap);
   const dKm = haversineKmClient(kLat, kLng, lat, lng);
   if (dKm !== null && dKm <= 25) {
     L.polyline([[kLat, kLng], [lat, lng]], { color: '#772728', weight: 3, opacity: 0.8, dashArray: '7, 7' }).addTo(trackMap);
-    trackMap.fitBounds([[kLat, kLng], [lat, lng]], { padding: [36, 36], maxZoom: 16 });
+    if (trackedOrder && ['assigned', 'out_for_delivery'].includes(trackedOrder.status)) {
+      const frac = trackedOrder.status === 'out_for_delivery' ? 0.62 : 0.22;
+      const rLat = kLat + (lat - kLat) * frac;
+      const rLng = kLng + (lng - kLng) * frac;
+      const riderIcon = L.divIcon({
+        className: '',
+        html: '<div class="kp-rider-map-scooter"><img src="assets/rider-scooter.png?v=2" alt="Rider" /></div>',
+        iconSize: [54, 54],
+        iconAnchor: [27, 42]
+      });
+      L.marker([rLat, rLng], { icon: riderIcon }).addTo(trackMap);
+    }
   }
 
-  trackMarker = L.marker([lat, lng], { icon: createKpPinIcon() })
-    .addTo(trackMap)
-    .bindPopup(`<strong>Delivery Pin</strong><br/>${escapeHtml(label || '')}`)
-    .openPopup();
-
-  setTimeout(() => {
-    if (trackMap) trackMap.invalidateSize();
-  }, 180);
+  trackMarker = L.marker([lat, lng], { icon: createKpPinIcon() }).addTo(trackMap);
 }
 
 function toggleTrackLocationEditor() {
@@ -2100,7 +2445,14 @@ function toggleTrackLocationEditor() {
       const el = document.getElementById('trackEditMapEl');
       if (!el || typeof L === 'undefined') return;
       if (trackEditMap) { trackEditMap.remove(); trackEditMap = null; }
-      trackEditMap = L.map(el, { zoomControl: true, attributionControl: false }).setView([trackEditLat, trackEditLng], 16);
+      trackEditMap = L.map(el, {
+        zoomControl: false,
+        attributionControl: false,
+        dragging: true,
+        touchZoom: true,
+        scrollWheelZoom: true,
+        doubleClickZoom: true
+      }).setView([trackEditLat, trackEditLng], 16);
       const { street } = createModernTileLayers();
       street.addTo(trackEditMap);
       trackEditMarker = L.marker([trackEditLat, trackEditLng], { draggable: true, icon: createKpPinIcon() }).addTo(trackEditMap);
@@ -2158,521 +2510,343 @@ async function saveUpdatedTrackLocation() {
       location_note: note
     });
     trackedOrder = res.order;
-    showToast('Delivery location updated!', 'success');
+    showToast('Your delivery location has been updated.', 'success', 'Delivery Address Updated');
     renderTrackedOrderResult();
   } catch (err) {
-    showToast(err.message || 'Could not update location.', 'error');
+    showToast(err.message || 'Could not update location.', 'error', 'Address Update Failed');
   }
 }
 
 /* ==========================================================================
-   7. CUSTOMER ACCOUNT VIEW (Profile Picture, Edit Profile, Saved Addresses & Orders)
+   7. CUSTOMER ACCOUNT VIEW
    ========================================================================== */
-function setAccountTab(tab) {
-  accountTab = tab === 'addresses' ? 'addresses' : 'orders';
+/* ==========================================================================
+   7. CUSTOMER ACCOUNT, PROFILE SETTINGS, SAVED ADDRESSES & REWARD TIERS
+   ========================================================================== */
+function getUserPrefsLocal() {
+  if (!currentUser) return {};
+  return loadLocalJson(`kp_user_prefs_${currentUser.id}`, {});
+}
+
+function saveUserPrefsLocal(patch) {
+  if (!currentUser) return;
+  const cur = getUserPrefsLocal();
+  saveLocalJson(`kp_user_prefs_${currentUser.id}`, { ...cur, ...patch });
+}
+
+function getCustomerAvatarUrl() {
+  if (!currentUser) return '';
+  const local = getUserPrefsLocal();
+  if (local.avatar_removed) return '';
+  return local.avatar_url || currentProfile?.avatar_url || currentUser.user_metadata?.avatar_url || currentUser.user_metadata?.picture || '';
+}
+
+function getCustomerSavedAddresses() {
+  if (!currentUser) return [];
+  const local = getUserPrefsLocal();
+  if (Array.isArray(currentProfile?.saved_addresses) && currentProfile.saved_addresses.length > 0) {
+    return currentProfile.saved_addresses;
+  }
+  return Array.isArray(local.saved_addresses) ? local.saved_addresses : [];
+}
+
+function setAccountSubTab(tab) {
+  if (!VALID_ACCOUNT_SUBTABS.includes(tab)) return;
+  accountSubTab = tab;
+  try { localStorage.setItem(ACCOUNT_SUBTAB_KEY, tab); } catch {}
+  renderAccountView();
+  if (currentUser && (tab === 'rewards' || tab === 'orders' || tab === 'profile')) {
+    refreshCustomerProfileLive();
+  }
+}
+
+async function handleCustomerAvatarUpload(input) {
+  const file = input?.files?.[0];
+  if (!file || !currentUser) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const img = new Image();
+    img.onload = async () => {
+      const size = 240;
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      const minSide = Math.min(img.width, img.height);
+      const sx = Math.floor((img.width - minSide) / 2);
+      const sy = Math.floor((img.height - minSide) / 2);
+      ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
+
+      saveUserPrefsLocal({ avatar_url: dataUrl, avatar_removed: false });
+      await sb.from('profiles').update({ avatar_url: dataUrl, updated_at: new Date().toISOString() }).eq('id', currentUser.id).then(() => {});
+      await sb.auth.updateUser({ data: { avatar_url: dataUrl } }).catch(() => {});
+      updateAuthUI();
+      renderAccountView();
+    };
+    img.src = reader.result;
+  };
+  reader.readAsDataURL(file);
+}
+
+async function removeCustomerAvatar() {
+  if (!currentUser) return;
+  saveUserPrefsLocal({ avatar_url: '', avatar_removed: true });
+  await sb.from('profiles').update({ avatar_url: '', updated_at: new Date().toISOString() }).eq('id', currentUser.id).then(() => {});
+  await sb.auth.updateUser({ data: { avatar_url: '' } }).catch(() => {});
+  updateAuthUI();
   renderAccountView();
 }
 
-function openProfileModal() {
-  if (!currentUser) return openAuthModal(false);
-  const displayName = currentProfile?.full_name || currentUser.user_metadata?.full_name || currentUser.email || '';
-  const displayPhone = currentProfile?.phone || currentUser.user_metadata?.phone || '';
-  const avatarUrl = getUserAvatarUrl();
-
-  pendingAvatarDataUrl = undefined;
-  const nameEl = document.getElementById('profEditName');
-  const phoneEl = document.getElementById('profEditPhone');
-  const emailEl = document.getElementById('profEditEmail');
-  const fileEl = document.getElementById('profAvatarFile');
-  if (nameEl) nameEl.value = displayName;
-  if (phoneEl) phoneEl.value = displayPhone;
-  if (emailEl) emailEl.value = currentUser.email || '';
-  if (fileEl) fileEl.value = '';
-
-  updateProfileModalAvatarPreview(avatarUrl, displayName);
-  openModal('profileModal');
-}
-
-function updateProfileModalAvatarPreview(avatarUrl, displayName) {
-  const preview = document.getElementById('profModalAvatarPreview');
-  const rmBtn = document.getElementById('profRemoveAvatarBtn');
-  if (preview) preview.innerHTML = renderAvatarContent(avatarUrl, displayName);
-  if (rmBtn) rmBtn.classList.toggle('hidden', !avatarUrl);
-}
-
-function compressAvatarFile(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Could not read image file.'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('Invalid image file.'));
-      img.onload = () => {
-        const size = 160;
-        const canvas = document.createElement('canvas');
-        canvas.width = size;
-        canvas.height = size;
-        const ctx = canvas.getContext('2d');
-        const minSide = Math.min(img.width, img.height);
-        const sx = (img.width - minSide) / 2;
-        const sy = (img.height - minSide) / 2;
-        ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
-        resolve(canvas.toDataURL('image/jpeg', 0.82));
-      };
-      img.src = reader.result;
-    };
-    reader.readAsDataURL(file);
-  });
-}
-
-async function handleAvatarFileSelect(event) {
-  const file = event.target?.files?.[0];
-  if (!file) return;
-  if (!file.type.startsWith('image/')) {
-    return showToast('Please choose an image file (JPG, PNG, WebP).', 'error');
-  }
-  try {
-    const compressed = await compressAvatarFile(file);
-    pendingAvatarDataUrl = compressed;
-    const name = (document.getElementById('profEditName')?.value || currentProfile?.full_name || '').trim();
-    updateProfileModalAvatarPreview(compressed, name);
-    showToast('Photo ready — tap Save Changes to update.', 'info');
-  } catch (err) {
-    showToast(err.message || 'Could not process image.', 'error');
-  }
-}
-
-function removeSelectedAvatar() {
-  pendingAvatarDataUrl = '';
-  const fileEl = document.getElementById('profAvatarFile');
-  if (fileEl) fileEl.value = '';
-  const name = (document.getElementById('profEditName')?.value || currentProfile?.full_name || '').trim();
-  updateProfileModalAvatarPreview('', name);
-}
-
-async function saveCustomerProfile(e) {
+async function submitCustomerProfileEdit(e) {
   e.preventDefault();
   if (!currentUser) return;
-  const fullName = (document.getElementById('profEditName')?.value || '').trim();
-  const phoneRaw = (document.getElementById('profEditPhone')?.value || '').trim();
-  const normalizedPhone = phoneRaw ? normalizeNepalPhoneClient(phoneRaw) : '';
+  const fullName = document.getElementById('epFullName').value.trim();
+  const phoneRaw = document.getElementById('epPhone').value.trim();
+  const newEmail = document.getElementById('epEmail').value.trim().toLowerCase();
 
   if (!fullName) return showToast('Enter your full name.', 'error');
-  if (phoneRaw && !normalizedPhone) {
-    return showToast('Enter a valid 10-digit Nepal mobile number (98/97XXXXXXXX).', 'error');
-  }
+  if (!isValidRealEmail(newEmail)) return showToast('Enter a valid email address.', 'error');
+  const normPhone = phoneRaw ? (normalizeNepalPhoneClient(phoneRaw) || phoneRaw) : null;
 
-  const btn = document.getElementById('saveProfileBtn');
-  if (btn) {
-    btn.disabled = true;
-    btn.innerHTML = '<span class="spinner-inline"></span> Saving...';
-  }
+  const btn = document.getElementById('epSaveBtn');
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner-inline"></span> Saving...'; }
 
   try {
-    const payload = {
+    const emailChanged = newEmail !== (currentUser.email || '').toLowerCase();
+    const authUpdate = { data: { full_name: fullName, phone: normPhone || '' } };
+    if (emailChanged) authUpdate.email = newEmail;
+
+    const { error: authErr } = await sb.auth.updateUser(authUpdate);
+    if (authErr) throw authErr;
+
+    const { error: profErr } = await sb.from('profiles').upsert({
+      id: currentUser.id,
       full_name: fullName,
-      phone: normalizedPhone || ''
-    };
-    if (pendingAvatarDataUrl !== undefined) {
-      payload.avatar_url = pendingAvatarDataUrl;
-    }
-    await persistCustomerProfileAndAddresses(payload);
-    pendingAvatarDataUrl = undefined;
+      phone: normPhone,
+      email: newEmail,
+      updated_at: new Date().toISOString()
+    });
+    if (profErr) throw profErr;
 
-    const coNameIn = document.getElementById('coName');
-    const coPhoneIn = document.getElementById('coPhone');
-    if (coNameIn) coNameIn.value = fullName;
-    if (coPhoneIn && normalizedPhone) coPhoneIn.value = normalizedPhone;
-
-    closeModal('profileModal');
+    currentProfile = { ...(currentProfile || {}), full_name: fullName, phone: normPhone, email: newEmail };
     updateAuthUI();
     renderAccountView();
-    if (document.getElementById('cartModal')?.classList.contains('open')) renderCartModal();
-    showToast('Profile updated!', 'success');
   } catch (err) {
     showToast(err.message || 'Could not update profile.', 'error');
   } finally {
-    if (btn) {
-      btn.disabled = false;
-      btn.innerHTML = '<i class="fa-solid fa-check"></i> Save Changes';
-    }
+    if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fa-solid fa-check"></i> Save Changes'; }
   }
 }
 
-function setAddrModalLabel(lbl) {
-  const inp = document.getElementById('accAddrLabel');
-  if (inp) inp.value = lbl;
-}
+async function submitCustomerPasswordChange(e) {
+  e.preventDefault();
+  if (!currentUser) return;
+  const oldPass = document.getElementById('cpOldPass')?.value || '';
+  const p1 = document.getElementById('cpNewPass')?.value || '';
+  const p2 = document.getElementById('cpConfirmPass')?.value || '';
+  if (!oldPass) return showToast('Enter your current password first.', 'error');
+  if (p1.length < 6) return showToast('New password must be at least 6 characters.', 'error');
+  if (p1 !== p2) return showToast('New password and confirm password do not match.', 'error');
+  if (p1 === oldPass) return showToast('New password must be different from your current password.', 'error');
 
-function setAddressModalMapStyle(mode) {
-  if (!accMap || !accStreetLayer || !accSatLayer) return;
-  const isSat = mode === 'sat';
-  if (isSat && !accMapIsSat) {
-    accMap.removeLayer(accStreetLayer);
-    accSatLayer.addTo(accMap);
-    accMapIsSat = true;
-  } else if (!isSat && accMapIsSat) {
-    accMap.removeLayer(accSatLayer);
-    accStreetLayer.addTo(accMap);
-    accMapIsSat = false;
-  }
-  document.getElementById('accStyleStreetBtn')?.classList.toggle('active', !accMapIsSat);
-  document.getElementById('accStyleSatBtn')?.classList.toggle('active', accMapIsSat);
-}
+  const btn = document.getElementById('cpSaveBtn');
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner-inline"></span> Updating...'; }
+  try {
+    // Step 1: verify the current (old) password
+    const { error: oldErr } = await sb.auth.signInWithPassword({ email: currentUser.email, password: oldPass });
+    if (oldErr) throw new Error('Current password is incorrect. If you forgot it, use "Forgot password?" below.');
 
-function setAddressModalGpsPill(state, text) {
-  const pill = document.getElementById('accGpsStatusPill');
-  if (!pill) return;
-  pill.className = `map-gps-pill ${state}`;
-  if (state === 'searching') {
-    pill.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i><span>${escapeHtml(text)}</span>`;
-  } else if (state === 'locked') {
-    pill.innerHTML = `<i class="fa-solid fa-circle-check"></i><span>${escapeHtml(text)}</span>`;
-  } else {
-    pill.innerHTML = `<i class="fa-solid fa-location-dot" style="color:var(--crimson);"></i><span>${escapeHtml(text)}</span>`;
+    // Step 2: set the new password
+    const { error } = await sb.auth.updateUser({ password: p1 });
+    if (error) throw error;
+
+    ['cpOldPass', 'cpNewPass', 'cpConfirmPass'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+    showToast('Your account password has been updated.', 'success', 'Password Changed');
+  } catch (err) {
+    showToast(err.message || 'Could not change password.', 'error', 'Password Error');
+  } finally {
+    const b = document.getElementById('cpSaveBtn');
+    if (b) { b.disabled = false; b.innerHTML = '<i class="fa-solid fa-key"></i> Update Password'; }
   }
 }
 
-function stopAddressGpsWatch() {
-  if (accGpsWatchId !== null && navigator.geolocation) {
-    navigator.geolocation.clearWatch(accGpsWatchId);
-    accGpsWatchId = null;
-  }
-  if (accGpsTimeoutId !== null) {
-    clearTimeout(accGpsTimeoutId);
-    accGpsTimeoutId = null;
-  }
-}
+let tempAddrLat = null;
+let tempAddrLng = null;
 
-function destroyAddressModalMap() {
-  stopAddressGpsWatch();
-  if (accMap) {
-    accMap.remove();
-    accMap = null;
-    accMarker = null;
-    accAccuracyCircle = null;
-    accStreetLayer = null;
-    accSatLayer = null;
-    accMapIsSat = false;
-  }
-}
-
-function openAddressModal(addressId = null, fromCheckout = false, prefill = null) {
-  if (!currentUser) return openAuthModal(fromCheckout);
-  editingAddressId = addressId;
-  addressModalFromCheckout = !!fromCheckout;
-
-  const existing = addressId ? savedAddresses.find(a => a.id === addressId) : null;
-  const src = existing || prefill || {};
-  const hasExplicitCoords = Number.isFinite(Number(src.lat)) && Number.isFinite(Number(src.lng));
-
-  destroyAddressModalMap();
-  accSelectedLat = hasExplicitCoords ? Number(src.lat) : null;
-  accSelectedLng = hasExplicitCoords ? Number(src.lng) : null;
-
-  const titleEl = document.getElementById('addressModalTitle');
-  if (titleEl) {
-    titleEl.innerHTML = existing
-      ? `<i class="fa-solid fa-pen"></i> EDIT "${escapeHtml(existing.label.toUpperCase())}"`
-      : '<i class="fa-solid fa-location-dot"></i> ADD SAVED ADDRESS';
-  }
-
-  document.getElementById('accAddrLabel').value = src.label || 'Home';
-  document.getElementById('accAddrStreet').value = src.address || '';
-  document.getElementById('accAddrLandmark').value = src.landmark || '';
-  document.getElementById('accAddrNote').value = src.location_note || '';
-  document.getElementById('accGeoSearch').value = '';
-  document.getElementById('accGeoResults').classList.add('hidden');
-  document.getElementById('accAddrDefault').checked = existing ? !!existing.is_default : savedAddresses.length === 0;
-
-  openModal('addressModal');
-  setTimeout(() => {
-    initAddressModalLeafletMap();
-    if (hasExplicitCoords) {
-      setAddressModalPin(accSelectedLat, accSelectedLng, false, null);
-      setAddressModalGpsPill('locked', existing ? `Saved: ${existing.label} (Drag to adjust)` : 'Pinned Location (Drag to adjust)');
-    } else {
-      autoDetectGpsAddressModal(false);
-    }
-    setTimeout(() => accMap?.invalidateSize(), 240);
-  }, 180);
-}
-
-function closeAddressModal() {
-  editingAddressId = null;
-  addressModalFromCheckout = false;
-  destroyAddressModalMap();
-  closeModal('addressModal');
-}
-
-function initAddressModalLeafletMap() {
-  const mapEl = document.getElementById('accAddressMap');
-  if (!mapEl || typeof L === 'undefined') return;
-
-  if (!accMap) {
-    const saved = loadLocalJson(LAST_GPS_KEY, null);
-    const kLat = Number(storeSettings.kitchen_lat ?? 26.5294);
-    const kLng = Number(storeSettings.kitchen_lng ?? 87.2799);
-    const initLat = accSelectedLat ?? (saved ? saved.lat : kLat);
-    const initLng = accSelectedLng ?? (saved ? saved.lng : kLng);
-    const initZoom = (accSelectedLat !== null || saved) ? 16 : 15;
-
-    accMap = L.map(mapEl, { zoomControl: true, attributionControl: false }).setView([initLat, initLng], initZoom);
-    const layers = createModernTileLayers();
-    accStreetLayer = layers.street;
-    accSatLayer = layers.sat;
-    accStreetLayer.addTo(accMap);
-    accMapIsSat = false;
-    document.getElementById('accStyleStreetBtn')?.classList.add('active');
-    document.getElementById('accStyleSatBtn')?.classList.remove('active');
-
-    accMap.on('click', async (e) => {
-      stopAddressGpsWatch();
-      await setAddressModalPin(e.latlng.lat, e.latlng.lng, true, null);
-      setAddressModalGpsPill('manual', 'Custom Pin Set (Drag to adjust)');
-    });
-  } else {
-    accMap.invalidateSize();
-  }
-}
-
-async function setAddressModalPin(lat, lng, autoReverseGeocode = true, accuracyMeters = null) {
-  accSelectedLat = Number(Number(lat).toFixed(6));
-  accSelectedLng = Number(Number(lng).toFixed(6));
-
-  if (accMap) {
-    accMap.setView([accSelectedLat, accSelectedLng], 17, { animate: true });
-    if (!accMarker) {
-      accMarker = L.marker([accSelectedLat, accSelectedLng], {
-        draggable: true,
-        icon: createKpPinIcon()
-      }).addTo(accMap);
-      accMarker.on('dragend', async () => {
-        stopAddressGpsWatch();
-        const pos = accMarker.getLatLng();
-        await setAddressModalPin(pos.lat, pos.lng, true, null);
-        setAddressModalGpsPill('manual', 'Pin Adjusted');
-      });
-    } else {
-      accMarker.setLatLng([accSelectedLat, accSelectedLng]);
-    }
-
-    if (accAccuracyCircle) {
-      accMap.removeLayer(accAccuracyCircle);
-      accAccuracyCircle = null;
-    }
-    if (accuracyMeters && accuracyMeters <= 250) {
-      accAccuracyCircle = L.circle([accSelectedLat, accSelectedLng], {
-        radius: accuracyMeters,
-        color: '#772728',
-        fillColor: '#772728',
-        fillOpacity: 0.10,
-        weight: 1.5
-      }).addTo(accMap);
-    }
-  }
-
-  if (autoReverseGeocode) {
-    const streetEl = document.getElementById('accAddrStreet');
-    const resolved = await reverseGeocodeNepal(accSelectedLat, accSelectedLng);
-    if (streetEl) streetEl.value = resolved;
-    const readout = document.getElementById('accAddrCoordReadout');
-    if (readout) {
-      readout.innerHTML = `<i class="fa-solid fa-location-dot" style="color:var(--crimson);"></i> <strong>${escapeHtml(resolved)}</strong> — drag pin or tap map to adjust doorstep`;
-    }
-    if (accuracyMeters !== null) {
-      setAddressModalGpsPill('locked', resolved);
-    }
-  }
-}
-
-function autoDetectGpsAddressModal(forceRefresh = false) {
-  initAddressModalLeafletMap();
-  const fab = document.getElementById('accLocateFab');
-  if (fab) fab.classList.add('locating');
-
-  if (!isGpsSecureOrigin()) {
-    if (fab) fab.classList.remove('locating');
-    setAddressModalGpsPill('manual', 'Open over HTTPS for GPS — or tap map');
-    if (forceRefresh) showToast('Phone GPS requires an HTTPS link. Tap the map or search your area above.', 'info');
-    return;
-  }
-  if (!navigator.geolocation) {
-    if (fab) fab.classList.remove('locating');
-    setAddressModalGpsPill('manual', 'Tap map or search area above');
-    if (forceRefresh) showToast('GPS unavailable on this browser.', 'info');
-    return;
-  }
-
-  stopAddressGpsWatch();
-  setAddressModalGpsPill('searching', 'Detecting exact GPS...');
-  let bestFix = null;
-
-  const finalizeFix = async (fix, isFinal) => {
-    const acc = fix.coords.accuracy;
-    setAddressModalGpsPill('locked', 'Exact GPS detected');
-    await setAddressModalPin(fix.coords.latitude, fix.coords.longitude, true, acc);
-    if (isFinal) {
-      stopAddressGpsWatch();
-      if (fab) fab.classList.remove('locating');
-      if (forceRefresh) showToast('Exact GPS location detected!', 'success');
-    }
-  };
-
+function captureGpsForNewSavedAddress() {
+  if (!isGpsSecureOrigin()) return showToast('GPS requires an HTTPS link.', 'info');
+  if (!navigator.geolocation) return showToast('GPS unavailable on this browser.', 'error');
   navigator.geolocation.getCurrentPosition(
     async (pos) => {
-      bestFix = pos;
-      const acc = pos.coords.accuracy || 999;
-      await finalizeFix(pos, acc <= 25);
-      if (acc > 25) {
-        accGpsWatchId = navigator.geolocation.watchPosition(
-          async (p2) => {
-            const acc2 = p2.coords.accuracy || 999;
-            if (!bestFix || acc2 < (bestFix.coords.accuracy || 999)) {
-              bestFix = p2;
-              await finalizeFix(p2, acc2 <= 25);
-            }
-          },
-          () => { stopAddressGpsWatch(); if (fab) fab.classList.remove('locating'); },
-          { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 }
-        );
-        accGpsTimeoutId = setTimeout(() => {
-          if (bestFix) finalizeFix(bestFix, true);
-          else { stopAddressGpsWatch(); if (fab) fab.classList.remove('locating'); }
-        }, 6500);
-      }
+      tempAddrLat = Number(pos.coords.latitude.toFixed(6));
+      tempAddrLng = Number(pos.coords.longitude.toFixed(6));
+      const resolved = await reverseGeocodeNepal(tempAddrLat, tempAddrLng);
+      const addrIn = document.getElementById('naAddress');
+      if (addrIn) addrIn.value = resolved;
+      showToast('GPS location captured!', 'success');
     },
-    (err) => {
-      stopAddressGpsWatch();
-      if (fab) fab.classList.remove('locating');
-      setAddressModalGpsPill('manual', err?.code === 1 ? 'GPS permission blocked — tap map' : 'Weak GPS — tap map or search');
-      if (forceRefresh) showToast('Could not read GPS. Tap the map or search your area above.', 'info');
-    },
-    { enableHighAccuracy: true, maximumAge: 10000, timeout: 9000 }
+    () => showToast('Allow Location access or type your street address.', 'info'),
+    { enableHighAccuracy: true, timeout: 10000 }
   );
 }
 
-async function searchAccountAddress() {
-  const q = (document.getElementById('accGeoSearch')?.value || '').trim();
-  const box = document.getElementById('accGeoResults');
-  if (!q || !box) return;
-  box.classList.remove('hidden');
-  box.innerHTML = `<div style="font-size:0.76rem; color:var(--text-muted); padding:6px;">Searching Nepal locations...</div>`;
-  const results = await searchAddressNepal(q);
-  if (!results.length) {
-    box.innerHTML = `<div style="font-size:0.76rem; color:var(--text-muted); padding:6px;">No matching places found. Try a nearby chowk or main road.</div>`;
-    return;
-  }
-  window._accGeoResults = results;
-  box.innerHTML = results.map((r, idx) => `
-    <button type="button" class="geo-result-btn" onclick="pickAccountAddressSearch(${Number(r.lat)}, ${Number(r.lon)}, ${idx})">
-      <i class="fa-solid fa-location-dot" style="color:var(--crimson);"></i> ${escapeHtml(r.display_name)}
-    </button>
-  `).join('');
+async function persistSavedAddresses(list) {
+  saveUserPrefsLocal({ saved_addresses: list });
+  if (currentProfile) currentProfile.saved_addresses = list;
+  await sb.from('profiles').update({ saved_addresses: list, updated_at: new Date().toISOString() }).eq('id', currentUser.id).then(() => {});
+  renderAccountView();
 }
 
-async function pickAccountAddressSearch(lat, lng, idx) {
-  const r = (window._accGeoResults || [])[idx];
-  const box = document.getElementById('accGeoResults');
-  if (box) box.classList.add('hidden');
-  stopAddressGpsWatch();
-  initAddressModalLeafletMap();
-  const shortLabel = r?.display_name
-    ? r.display_name.split(',').slice(0, 3).join(', ').trim()
-    : 'Selected Location';
-  await setAddressModalPin(lat, lng, false, null);
-  setAddressModalGpsPill('locked', shortLabel);
-  const streetIn = document.getElementById('accAddrStreet');
-  if (streetIn) streetIn.value = shortLabel;
-}
-
-async function saveAccountAddress(e) {
+async function submitAddNewSavedAddress(e) {
   e.preventDefault();
   if (!currentUser) return;
-  const label = (document.getElementById('accAddrLabel')?.value || '').trim() || 'Home';
-  const address = (document.getElementById('accAddrStreet')?.value || '').trim();
-  const landmark = (document.getElementById('accAddrLandmark')?.value || '').trim();
-  const location_note = (document.getElementById('accAddrNote')?.value || '').trim();
-  const makeDefault = !!document.getElementById('accAddrDefault')?.checked;
+  const label = document.getElementById('naLabel').value.trim() || 'Home';
+  const address = document.getElementById('naAddress').value.trim();
+  const landmark = document.getElementById('naLandmark').value.trim();
+  const note = document.getElementById('naNote').value.trim();
+  if (!address) return showToast('Enter a delivery street address.', 'error');
 
-  if (accSelectedLat === null || accSelectedLng === null) {
-    return showToast('Tap the map or Auto Detect Location to pin the delivery location.', 'error');
-  }
-  if (!address) return showToast('Enter the street/delivery address.', 'error');
-
-  const btn = document.getElementById('saveAddressBtn');
-  if (btn) {
-    btn.disabled = true;
-    btn.innerHTML = '<span class="spinner-inline"></span> Saving...';
-  }
-
-  try {
-    const id = editingAddressId || `addr_${Date.now()}`;
-    const entry = {
-      id,
-      label,
-      address,
-      lat: accSelectedLat,
-      lng: accSelectedLng,
-      landmark,
-      location_note,
-      is_default: makeDefault || savedAddresses.length === 0
-    };
-
-    let next = editingAddressId
-      ? savedAddresses.map(a => (a.id === editingAddressId ? entry : a))
-      : [...savedAddresses, entry];
-
-    if (entry.is_default) {
-      next = next.map(a => ({ ...a, is_default: a.id === entry.id }));
-    }
-
-    const fromCheckout = addressModalFromCheckout;
-    await persistCustomerProfileAndAddresses({ saved_addresses: next });
-    closeAddressModal();
-
-    if (fromCheckout && document.getElementById('cartModal')?.classList.contains('open')) {
-      await applySavedAddressToCheckout(entry, false);
-    } else if (document.getElementById('cartModal')?.classList.contains('open')) {
-      renderCartModal();
-    }
-    if (currentView === 'account') renderAccountView();
-    showToast(`Address "${label}" saved!`, 'success');
-  } catch (err) {
-    showToast(err.message || 'Could not save address.', 'error');
-  } finally {
-    if (btn) {
-      btn.disabled = false;
-      btn.innerHTML = '<i class="fa-solid fa-check"></i> Save Address';
-    }
-  }
+  const existing = getCustomerSavedAddresses();
+  const newItem = {
+    id: `addr_${Date.now()}`,
+    label,
+    address,
+    landmark,
+    note,
+    lat: tempAddrLat,
+    lng: tempAddrLng,
+    is_default: existing.length === 0
+  };
+  tempAddrLat = null;
+  tempAddrLng = null;
+  await persistSavedAddresses([newItem, ...existing]);
+  showToast(`Saved "${label}" as a delivery address.`, 'success', 'Delivery Address Saved');
 }
 
-async function setDefaultSavedAddress(addressId) {
-  if (!currentUser) return;
-  const next = savedAddresses.map(a => ({ ...a, is_default: a.id === addressId }));
-  try {
-    await persistCustomerProfileAndAddresses({ saved_addresses: next });
-    renderAccountView();
-    if (document.getElementById('cartModal')?.classList.contains('open')) renderCartModal();
-    showToast('Default delivery address updated!', 'success');
-  } catch (err) {
-    showToast(err.message || 'Could not update default address.', 'error');
-  }
+async function setDefaultSavedAddress(addrId) {
+  const list = getCustomerSavedAddresses().map(a => ({ ...a, is_default: a.id === addrId }));
+  await persistSavedAddresses(list);
+  showToast('Your default delivery address has been set.', 'success', 'Default Address Set');
 }
 
-async function deleteSavedAddress(addressId) {
-  if (!currentUser) return;
-  const next = savedAddresses.filter(a => a.id !== addressId);
-  if (selectedCheckoutAddressId === addressId) selectedCheckoutAddressId = null;
-  try {
-    await persistCustomerProfileAndAddresses({ saved_addresses: next });
-    renderAccountView();
-    if (document.getElementById('cartModal')?.classList.contains('open')) renderCartModal();
-    showToast('Saved address removed.', 'info');
-  } catch (err) {
-    showToast(err.message || 'Could not delete address.', 'error');
-  }
+async function deleteSavedAddress(addrId) {
+  const list = getCustomerSavedAddresses().filter(a => a.id !== addrId);
+  await persistSavedAddresses(list);
+}
+
+/* ==========================================================================
+   CELEBRATORY POPUPS (Reward Tier Milestone & Special Offers)
+   ========================================================================== */
+function checkAndCelebrateRewardTier() {
+  if (!currentUser || !currentProfile) return;
+  const pts = Number(currentProfile.reward_points || 0);
+  const tierInfo = getCustomerRewardTier(pts, storeSettings);
+  if (!tierInfo?.cfg?.enabled || !tierInfo?.current) return;
+  // Celebrate when reaching Silver or any tier above the starter 0-pt tier
+  if (Number(tierInfo.current.min || 0) <= 0) return;
+
+  const storageKey = `kp_celebrated_tier_${currentUser.id}`;
+  const prev = loadLocalJson(storageKey, { min: 0, name: '' });
+  if (Number(prev?.min || 0) >= Number(tierInfo.current.min)) return;
+
+  saveLocalJson(storageKey, { min: Number(tierInfo.current.min), name: tierInfo.current.name });
+  showTierCelebrationModal(tierInfo, pts);
+}
+
+function showTierCelebrationModal(tierInfo, pts) {
+  const body = document.getElementById('kpCelebrateBody');
+  if (!body || !tierInfo?.current) return;
+  const t = tierInfo.current;
+  const next = tierInfo.next;
+  body.innerHTML = `
+    <div class="celebrate-card celebrate-tier">
+      <button type="button" class="close-btn celebrate-close" onclick="closeModal('kpCelebrateModal')" aria-label="Close">
+        <i class="fa-solid fa-xmark"></i>
+      </button>
+      <div class="celebrate-confetti" aria-hidden="true">
+        <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+      </div>
+      <div class="celebrate-badge celebrate-badge-img">
+        ${renderRewardTierBadge(t, 'xl')}
+      </div>
+      <div class="celebrate-kicker"><i class="fa-solid fa-star"></i> MILESTONE UNLOCKED</div>
+      <h3 class="celebrate-title">CONGRATULATIONS!</h3>
+      <p class="celebrate-sub">
+        You have reached <strong style="color:${escapeHtml(t.color)};">${escapeHtml(t.name)} Level</strong> with <strong>${formatPoints(pts)} Reward Points</strong>!
+      </p>
+      <div class="celebrate-perk-box">
+        <div class="celebrate-perk-title"><i class="fa-solid fa-gift"></i> Your Unlocked Benefit</div>
+        <div class="celebrate-perk-val">${escapeHtml(t.perk)}</div>
+        ${t.discount_pct > 0 ? `<div class="celebrate-perk-pill">${t.discount_pct}% Instant Discount${t.free_delivery ? ' + Free Delivery' : ''}</div>` : ''}
+      </div>
+      ${next ? `<div class="celebrate-next">Earn <strong>${formatPoints(tierInfo.ptsToNext)} more pts</strong> to unlock <strong>${escapeHtml(next.name)}</strong>!</div>` : `<div class="celebrate-next">You have reached our highest VIP Loyalty Tier!</div>`}
+      <div class="celebrate-actions">
+        <button type="button" class="btn btn-primary btn-block" onclick="closeModal('kpCelebrateModal')">
+          <i class="fa-solid fa-champagne-glasses"></i> Awesome!
+        </button>
+        <button type="button" class="btn btn-outline btn-sm btn-block" onclick="closeModal('kpCelebrateModal'); openAccountTab('rewards');">
+          <i class="fa-solid fa-award"></i> View My Rewards
+        </button>
+      </div>
+    </div>
+  `;
+  openModal('kpCelebrateModal');
+}
+
+function showOffersCelebrationModal() {
+  const body = document.getElementById('kpCelebrateBody');
+  if (!body) return;
+  const offerItems = menuItems
+    .filter(m => m.available && getOfferPercent(m) > 0)
+    .sort((a, b) => getOfferPercent(b) - getOfferPercent(a));
+  if (offerItems.length === 0) return;
+
+  const maxPct = getOfferPercent(offerItems[0]);
+  const topDeals = offerItems.slice(0, 3);
+  body.innerHTML = `
+    <div class="celebrate-card celebrate-offer">
+      <button type="button" class="close-btn celebrate-close" onclick="closeModal('kpCelebrateModal')" aria-label="Close">
+        <i class="fa-solid fa-xmark"></i>
+      </button>
+      <div class="celebrate-confetti" aria-hidden="true">
+        <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+      </div>
+      <div class="celebrate-badge" style="background-color:var(--crimson);">
+        <i class="fa-solid fa-tags"></i>
+      </div>
+      <div class="celebrate-kicker"><i class="fa-solid fa-fire"></i> LIMITED TIME DEALS</div>
+      <h3 class="celebrate-title">GREAT OFFERS LIVE!</h3>
+      <p class="celebrate-sub">
+        Save up to <strong>${maxPct}% OFF</strong> across <strong>${offerItems.length} item${offerItems.length > 1 ? 's' : ''}</strong> right now.
+      </p>
+      <div class="celebrate-deals-list">
+        ${topDeals.map(item => {
+          const eff = getEffectivePrice(item);
+          const pct = getOfferPercent(item);
+          return `
+            <div class="celebrate-deal-row">
+              <img src="${escapeHtml(resolveMenuImage(item))}" alt="" class="celebrate-deal-img" />
+              <div class="celebrate-deal-info">
+                <strong>${escapeHtml(item.name)}</strong>
+                <div>
+                  <span class="celebrate-deal-price">${formatRs(eff)}</span>
+                  <span class="price-old">${formatRs(item.price)}</span>
+                </div>
+              </div>
+              <span class="offer-pill">-${pct}%</span>
+            </div>
+          `;
+        }).join('')}
+      </div>
+      <div class="celebrate-actions">
+        <button type="button" class="btn btn-primary btn-block" onclick="closeModal('kpCelebrateModal'); document.getElementById('menuCatalog')?.scrollIntoView({behavior:'smooth'});">
+          <i class="fa-solid fa-bag-shopping"></i> Explore All ${offerItems.length} Offer${offerItems.length > 1 ? 's' : ''}
+        </button>
+      </div>
+    </div>
+  `;
+  openModal('kpCelebrateModal');
 }
 
 function renderAccountView() {
@@ -2682,11 +2856,11 @@ function renderAccountView() {
   if (!currentUser) {
     wrap.innerHTML = `
       <div class="panel gate-card">
-        <i class="fa-regular fa-user" style="font-size:2.2rem; color:var(--amber); margin-bottom:10px;"></i>
+        <i class="fa-regular fa-user" style="font-size:2.2rem; color:var(--crimson); margin-bottom:10px;"></i>
         <h2 class="panel-title" style="justify-content:center; margin-bottom:6px;">CUSTOMER ACCOUNT</h2>
-        <p class="panel-sub" style="margin-bottom:16px;">Sign in with Google or Email to manage your profile, saved addresses, and order history.</p>
+        <p class="panel-sub" style="margin-bottom:16px;">Sign in with Google or Email to manage your profile, saved addresses, orders &amp; reward points.</p>
         <div style="display:flex; flex-direction:column; gap:8px;">
-          <button class="btn btn-primary btn-block" onclick="openAuthModal(false)">Login / Sign Up</button>
+          <button class="btn btn-primary btn-block" onclick="openAuthModal(false)"><i class="fa-solid fa-right-to-bracket"></i> Login / Sign Up</button>
           <button class="btn btn-ghost btn-block" onclick="switchCustomerView('menu')">Browse Menu as Guest</button>
         </div>
       </div>
@@ -2694,90 +2868,167 @@ function renderAccountView() {
     return;
   }
 
-  const displayName = currentProfile?.full_name || currentUser.user_metadata?.full_name || currentUser.email;
-  const displayPhone = currentProfile?.phone || currentUser.user_metadata?.phone || '';
-  const avatarUrl = getUserAvatarUrl();
+  const displayName = currentProfile?.full_name || currentUser.user_metadata?.full_name || currentUser.email || 'Member';
+  const avatarUrl = getCustomerAvatarUrl();
+  const savedAddrs = getCustomerSavedAddresses();
+  const ptsBalance = Number(currentProfile?.reward_points || 0);
+  const tierInfo = getCustomerRewardTier(ptsBalance, storeSettings);
+  const rCfg = tierInfo.cfg;
+  const isDark = getEffectiveTheme() === 'dark';
+
+  const navItems = [
+    { id: 'profile',   icon: 'fa-id-card',         label: 'Profile' },
+    { id: 'edit',      icon: 'fa-user-pen',        label: 'Edit Profile' },
+    { id: 'password',  icon: 'fa-key',             label: 'Change Password' },
+    { id: 'orders',    icon: 'fa-receipt',         label: `Orders (${userOrders.length})` },
+    { id: 'addresses', icon: 'fa-map-location-dot',label: `My Addresses (${savedAddrs.length})` },
+    { id: 'rewards',   icon: 'fa-award',           label: 'Reward Points' }
+  ];
 
   wrap.innerHTML = `
     <div class="panel">
-      <div class="panel-head">
-        <div style="display:flex; align-items:center; gap:14px;">
-          <div class="profile-avatar-wrap">
-            <div class="avatar-circle profile-avatar-lg">${renderAvatarContent(avatarUrl, displayName)}</div>
-            <button type="button" class="profile-avatar-edit-btn" onclick="openProfileModal()" title="Change Profile Photo" aria-label="Change Profile Photo">
+      <!-- Top Profile Banner -->
+      <div class="acct-hero-card">
+        <div class="acct-hero-left">
+          <div class="account-avatar-wrap">
+            ${avatarUrl
+              ? `<img src="${escapeHtml(avatarUrl)}" alt="${escapeHtml(displayName)}" class="account-avatar-img" />`
+              : `<div class="avatar-circle" style="width:64px; height:64px; font-size:1.2rem; border:2.5px solid var(--crimson);">${getInitials(displayName)}</div>`
+            }
+            <label class="account-avatar-upload" title="Choose Profile Photo">
               <i class="fa-solid fa-camera"></i>
-            </button>
+              <input type="file" accept="image/*" style="display:none;" onchange="handleCustomerAvatarUpload(this)" />
+            </label>
           </div>
-          <div>
-            <h2 class="panel-title">${escapeHtml(displayName)}</h2>
-            <p class="panel-sub">${escapeHtml(currentUser.email || '')}</p>
-            <p class="panel-sub" style="margin-top:2px;">
-              ${displayPhone
-                ? `<i class="fa-solid fa-phone" style="color:var(--crimson);"></i> ${escapeHtml(displayPhone)}`
-                : `<button type="button" class="toggle-link" style="font-size:0.76rem;" onclick="openProfileModal()"><i class="fa-solid fa-plus"></i> Add phone number</button>`
-              }
+          <div style="min-width:0;">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <h2 class="panel-title">${escapeHtml(displayName)}</h2>
+              <span class="tier-badge-pill" style="color:${escapeHtml(tierInfo.current.color)};">
+                ${renderRewardTierBadge(tierInfo.current, 'xs')} ${escapeHtml(tierInfo.current.name)}
+              </span>
+            </div>
+            <p class="panel-sub" style="word-break:break-word;">
+              ${escapeHtml(currentUser.email || '')}${currentProfile?.phone ? ` • ${escapeHtml(currentProfile.phone)}` : ''}
             </p>
+            <div style="font-size:0.76rem; color:var(--open-text); font-weight:700; margin-top:3px;">
+              <i class="fa-solid fa-award"></i> ${formatPoints(ptsBalance)} Points
+              ${tierInfo.current.discount_pct > 0 ? ` • ${tierInfo.current.discount_pct}% Tier Discount Active` : ''}
+            </div>
           </div>
         </div>
-        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-          <button class="btn btn-outline btn-sm" onclick="openProfileModal()">
-            <i class="fa-solid fa-user-pen"></i> Edit Profile
+        <div class="acct-hero-actions">
+          <button type="button" class="btn btn-outline btn-sm" onclick="toggleThemeMode(); renderAccountView();">
+            <i class="fa-solid ${isDark ? 'fa-sun' : 'fa-moon'}"></i> ${isDark ? 'Light Mode' : 'Dark Mode'}
           </button>
-          <button class="btn btn-danger btn-sm" onclick="logoutCustomer()"><i class="fa-solid fa-right-from-bracket"></i> Sign Out</button>
-        </div>
-      </div>
-
-      <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; padding:10px 12px; margin-bottom:14px; background-color:var(--bg); border:1px solid var(--border); border-radius:var(--radius-md);">
-        <div style="font-size:0.82rem;">
-          <strong><i class="fa-solid fa-circle-half-stroke" style="color:var(--amber);"></i> Appearance</strong>
-          <span style="color:var(--text-muted); font-size:0.74rem; margin-left:6px;">Default follows your device theme</span>
-        </div>
-        ${renderThemeSwitcherHtml(false)}
-      </div>
-
-      <div class="tabs-bar">
-        <button class="tab-btn ${accountTab === 'orders' ? 'active' : ''}" onclick="setAccountTab('orders')">
-          <i class="fa-solid fa-receipt"></i> My Orders (${userOrders.length})
-        </button>
-        <button class="tab-btn ${accountTab === 'addresses' ? 'active' : ''}" onclick="setAccountTab('addresses')">
-          <i class="fa-solid fa-bookmark"></i> Saved Addresses (${savedAddresses.length})
-        </button>
-      </div>
-
-      ${accountTab === 'addresses' ? `
-        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:12px; flex-wrap:wrap;">
-          <span style="font-size:0.82rem; color:var(--text-muted);">Choose your default address for faster 1-tap checkout.</span>
-          <button class="btn btn-primary btn-sm" onclick="openAddressModal(null, false)">
-            <i class="fa-solid fa-plus"></i> Add Address
+          <button type="button" class="btn btn-danger btn-sm" onclick="logoutCustomer()">
+            <i class="fa-solid fa-right-from-bracket"></i> Sign Out
           </button>
         </div>
-        ${savedAddresses.length === 0
-          ? `<div class="empty-state"><i class="fa-solid fa-map-pin"></i>No saved addresses yet.<br/><button class="btn btn-primary btn-sm" style="margin-top:12px;" onclick="openAddressModal(null, false)">Add Your First Address</button></div>`
-          : `<div class="account-address-grid">
-              ${savedAddresses.map(a => `
-                <div class="order-card" style="margin:0;">
-                  <div class="order-head">
-                    <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-                      <strong style="color:var(--crimson);"><i class="fa-solid ${addressIconClass(a.label)}"></i> ${escapeHtml(a.label)}</strong>
-                      ${a.is_default ? `<span class="verify-badge ok"><i class="fa-solid fa-star"></i> Default</span>` : ''}
-                    </div>
-                    <div style="display:flex; gap:6px; flex-wrap:wrap;">
-                      ${!a.is_default ? `<button type="button" class="btn btn-ghost btn-sm" onclick="setDefaultSavedAddress('${escapeHtml(a.id)}')">Set Default</button>` : ''}
-                      <button type="button" class="btn btn-outline btn-sm" onclick="openAddressModal('${escapeHtml(a.id)}', false)" aria-label="Edit address"><i class="fa-solid fa-pen"></i></button>
-                      <button type="button" class="btn btn-danger btn-sm" onclick="deleteSavedAddress('${escapeHtml(a.id)}')" aria-label="Delete address"><i class="fa-solid fa-trash"></i></button>
-                    </div>
-                  </div>
-                  <div style="font-size:0.86rem; font-weight:600;">${escapeHtml(a.address)}</div>
-                  ${(a.landmark || a.location_note) ? `
-                    <div style="font-size:0.76rem; color:var(--text-muted);">
-                      ${a.landmark ? `Landmark: ${escapeHtml(a.landmark)}` : ''}${a.landmark && a.location_note ? ' • ' : ''}${a.location_note ? escapeHtml(a.location_note) : ''}
-                    </div>
-                  ` : ''}
-                </div>
-              `).join('')}
-            </div>`
-        }
-      ` : `
+      </div>
+
+      <!-- Account Navigation Pills (Stays Locked on Active Selection) -->
+      <div class="acct-sub-nav" role="tablist">
+        ${navItems.map(n => `
+          <button type="button" data-acct-tab="${n.id}" aria-selected="${accountSubTab === n.id ? 'true' : 'false'}" class="acct-nav-pill ${accountSubTab === n.id ? 'active' : ''}" onclick="setAccountSubTab('${n.id}')">
+            <i class="fa-solid ${n.icon}"></i>
+            <span>${n.label}</span>
+          </button>
+        `).join('')}
+      </div>
+
+      <!-- TAB 1: PROFILE OVERVIEW -->
+      ${accountSubTab === 'profile' ? `
+        <div class="kpi-grid">
+          <div class="kpi-box"><div class="kpi-label">Loyalty Tier</div><div class="kpi-val kpi-tier-val" style="color:${escapeHtml(tierInfo.current.color)};">${renderRewardTierBadge(tierInfo.current, 'sm')} <span>${escapeHtml(tierInfo.current.name)}</span></div></div>
+          <div class="kpi-box"><div class="kpi-label">Reward Points</div><div class="kpi-val" style="color:var(--open-text);">${formatPoints(ptsBalance)}</div></div>
+          <div class="kpi-box"><div class="kpi-label">Total Orders</div><div class="kpi-val">${userOrders.length}</div></div>
+          <div class="kpi-box"><div class="kpi-label">Saved Addresses</div><div class="kpi-val">${savedAddrs.length}</div></div>
+        </div>
+
+        <div class="acct-card">
+          <div class="acct-card-title"><i class="fa-solid fa-user"></i> Account Details</div>
+          <div class="form-grid two-col" style="font-size:0.86rem;">
+            <div><span style="color:var(--text-muted);">Full Name:</span> <strong>${escapeHtml(displayName)}</strong></div>
+            <div><span style="color:var(--text-muted);">Email:</span> <strong>${escapeHtml(currentUser.email || '')}</strong></div>
+            <div><span style="color:var(--text-muted);">Phone:</span> <strong>${escapeHtml(currentProfile?.phone || 'Not set')}</strong></div>
+            <div><span style="color:var(--text-muted);">Default Address:</span> <strong>${escapeHtml((savedAddrs.find(a => a.is_default) || savedAddrs[0])?.address || 'Not saved yet')}</strong></div>
+          </div>
+          <div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:14px;">
+            <button type="button" class="btn btn-primary btn-sm" onclick="setAccountSubTab('edit')"><i class="fa-solid fa-user-pen"></i> Edit Profile &amp; Photo</button>
+            <button type="button" class="btn btn-outline btn-sm" onclick="setAccountSubTab('addresses')"><i class="fa-solid fa-map-location-dot"></i> Manage Addresses</button>
+            <button type="button" class="btn btn-outline btn-sm" onclick="setAccountSubTab('rewards')"><i class="fa-solid fa-award"></i> View Reward Tiers</button>
+          </div>
+        </div>
+
+      <!-- TAB 2: EDIT PROFILE (PHOTO UPLOAD / REMOVE, NAME, PHONE, EMAIL) -->
+      ` : accountSubTab === 'edit' ? `
+        <div class="acct-card">
+          <div class="acct-card-title"><i class="fa-solid fa-camera"></i> Profile Photo</div>
+          <div class="acct-photo-row">
+            ${avatarUrl
+              ? `<img src="${escapeHtml(avatarUrl)}" alt="" class="account-avatar-img" />`
+              : `<div class="avatar-circle" style="width:64px; height:64px; font-size:1.2rem; border:2px solid var(--crimson);">${getInitials(displayName)}</div>`
+            }
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <label class="btn btn-primary btn-sm" style="cursor:pointer;">
+                <i class="fa-solid fa-upload"></i> ${avatarUrl ? 'Choose New Photo' : 'Add New Photo'}
+                <input type="file" accept="image/*" style="display:none;" onchange="handleCustomerAvatarUpload(this)" />
+              </label>
+              ${avatarUrl ? `
+                <button type="button" class="btn btn-danger btn-sm" onclick="removeCustomerAvatar()">
+                  <i class="fa-solid fa-trash"></i> Remove Photo
+                </button>
+              ` : ''}
+            </div>
+          </div>
+        </div>
+
+        <div class="acct-card">
+          <div class="acct-card-title"><i class="fa-solid fa-user-pen"></i> Edit Name, Phone &amp; Email</div>
+          <form onsubmit="submitCustomerProfileEdit(event)" class="form-grid">
+            <div class="form-grid two-col">
+              <div class="form-group">
+                <label class="form-label">Full Name <span class="req">*</span></label>
+                <input type="text" id="epFullName" class="form-input" value="${escapeHtml(displayName)}" required />
+              </div>
+              <div class="form-group">
+                <label class="form-label">Nepal Phone Number</label>
+                <input type="tel" id="epPhone" class="form-input" value="${escapeHtml(currentProfile?.phone || '')}" placeholder="98XXXXXXXX" />
+              </div>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Email Address <span class="req">*</span></label>
+              <input type="email" id="epEmail" class="form-input" value="${escapeHtml(currentUser.email || '')}" required />
+            </div>
+            <button type="submit" id="epSaveBtn" class="btn btn-primary"><i class="fa-solid fa-check"></i> Save Changes</button>
+          </form>
+        </div>
+
+      <!-- TAB 3: CHANGE PASSWORD -->
+      ` : accountSubTab === 'password' ? `
+        <div class="acct-card">
+          <div class="acct-card-title"><i class="fa-solid fa-key"></i> Change Account Password</div>
+          <form onsubmit="submitCustomerPasswordChange(event)" class="form-grid" style="max-width:440px;">
+            <div class="form-group">
+              <label class="form-label">Current Password <span class="req">*</span></label>
+              <input type="password" id="cpOldPass" class="form-input" placeholder="Enter your current password" autocomplete="current-password" required />
+            </div>
+            <div class="form-group">
+              <label class="form-label">New Password <span class="req">*</span></label>
+              <input type="password" id="cpNewPass" class="form-input" placeholder="Minimum 6 characters" minlength="6" required />
+            </div>
+            <div class="form-group">
+              <label class="form-label">Confirm New Password <span class="req">*</span></label>
+              <input type="password" id="cpConfirmPass" class="form-input" placeholder="Re-enter new password" minlength="6" required />
+            </div>
+            <button type="submit" id="cpSaveBtn" class="btn btn-primary"><i class="fa-solid fa-key"></i> Update Password</button>
+            <button type="button" class="toggle-link" onclick="openForgotPasswordModal(currentUser?.email || '')"><i class="fa-solid fa-circle-question"></i> Forgot password?</button>
+          </form>
+        </div>
+
+      <!-- TAB 4: ORDER HISTORY -->
+      ` : accountSubTab === 'orders' ? `
+        <h3 style="font-size:0.94rem; margin-bottom:10px; color:var(--text-secondary);"><i class="fa-solid fa-receipt"></i> Order History (${userOrders.length})</h3>
         ${userOrders.length === 0
           ? `<div class="empty-state"><i class="fa-solid fa-receipt"></i>You haven't placed an order yet.</div>`
           : userOrders.map(o => `
@@ -2785,17 +3036,163 @@ function renderAccountView() {
                 <div class="order-head">
                   <div>
                     <strong>${escapeHtml(o.order_code)}</strong> <span class="status-pill status-${o.status}" style="margin-left:6px;">${o.status.replace(/_/g, ' ')}</span>
-                    <div style="font-size:0.75rem; color:var(--text-muted);">${formatOrderTime(o.created_at)} • ${escapeHtml(o.location_address)}</div>
+                    ${Number(o.reward_points_earned || 0) > 0 ? `
+                      <span class="pay-verify-pill ${o.status === 'delivered' ? 'verified' : 'pending'}" style="margin-left:6px;">
+                        <i class="fa-solid fa-award"></i> +${formatPoints(o.reward_points_earned)} pts ${o.status === 'delivered' ? '' : '(On Delivery)'}
+                      </span>
+                    ` : ''}
+                    <div style="font-size:0.75rem; color:var(--text-muted); margin-top:2px;">${formatOrderTime(o.created_at)} • ${escapeHtml(o.location_address)}</div>
                   </div>
-                  <div style="display:flex; align-items:center; gap:8px;">
-                    <strong style="color:var(--amber);">${formatRs(o.total)}</strong>
-                    <button class="btn btn-outline btn-sm" onclick="fetchTrackedOrder('${escapeHtml(o.order_code)}'); switchCustomerView('track');">Track</button>
+                  <div class="order-head-actions">
+                    <strong style="color:var(--crimson);">${formatRs(o.total)}</strong>
+                    ${o.status === 'delivered' && !o.review_rating
+                      ? `<button type="button" class="btn btn-primary btn-sm" onclick="openOrderReviewModal('${escapeHtml(o.order_code)}')"><i class="fa-regular fa-star"></i> Rate Order</button>`
+                      : ''}
+                    <button class="btn btn-outline btn-sm" onclick="fetchTrackedOrder('${escapeHtml(o.order_code)}'); switchCustomerView('track');"><i class="fa-solid fa-location-dot"></i> Track</button>
                   </div>
                 </div>
                 <div style="font-size:0.8rem; color:var(--text-secondary);">${(o.items || []).map(i => `${i.qty}× ${escapeHtml(i.name)}`).join(', ')}</div>
+                ${o.status === 'cancelled' && o.cancel_reason ? `
+                  <div class="order-inline-cancel"><i class="fa-solid fa-circle-info"></i> <strong>Cancellation Note:</strong> ${escapeHtml(o.cancel_reason)}</div>
+                ` : ''}
+                ${o.review_rating ? `
+                  <div class="order-review-summary">
+                    <div class="order-review-summary-top">
+                      ${renderReviewStarsHtml(o.review_rating)}
+                      <span class="review-score-text">${o.review_rating}/5 • Your Review</span>
+                    </div>
+                    ${Array.isArray(o.review_tags) && o.review_tags.length ? `<div class="review-tags-row">${o.review_tags.map(t => `<span class="review-tag-pill">${escapeHtml(t)}</span>`).join('')}</div>` : ''}
+                    ${o.review_note ? `<div class="review-note-quote">"${escapeHtml(o.review_note)}"</div>` : ''}
+                  </div>
+                ` : ''}
               </div>
             `).join('')
         }
+
+      <!-- TAB 5: MY ADDRESSES (SAVE ADDRESS & ADD NEW ADDRESS) -->
+      ` : accountSubTab === 'addresses' ? `
+        <div class="form-grid two-col">
+          <div class="acct-card" style="margin:0;">
+            <div class="acct-card-title"><i class="fa-solid fa-plus-circle"></i> Add New Address</div>
+            <form onsubmit="submitAddNewSavedAddress(event)" class="form-grid">
+              <div class="form-group">
+                <label class="form-label">Address Label <span class="req">*</span></label>
+                <input type="text" id="naLabel" class="form-input" placeholder="Home, Work, Hostel, Office..." value="Home" required />
+              </div>
+              <div class="form-group">
+                <label class="form-label">
+                  <span>Full Street / Tole Address <span class="req">*</span></span>
+                  <button type="button" class="btn btn-ghost btn-sm" style="min-height:26px; padding:2px 8px; font-size:0.72rem;" onclick="captureGpsForNewSavedAddress()">
+                    <i class="fa-solid fa-location-crosshairs"></i> Use GPS
+                  </button>
+                </label>
+                <input type="text" id="naAddress" class="form-input" placeholder="e.g. Tankisinuwari Chowk, Biratnagar" required />
+              </div>
+              <div class="form-group">
+                <label class="form-label">Nearby Landmark</label>
+                <input type="text" id="naLandmark" class="form-input" placeholder="Opposite temple, gate color..." />
+              </div>
+              <div class="form-group">
+                <label class="form-label">Delivery Instructions</label>
+                <input type="text" id="naNote" class="form-input" placeholder="Call on arrival, 2nd floor..." />
+              </div>
+              <button type="submit" class="btn btn-primary btn-block"><i class="fa-solid fa-bookmark"></i> Save Address</button>
+            </form>
+          </div>
+
+          <div>
+            <h3 style="font-size:0.94rem; margin-bottom:10px; color:var(--text-secondary);"><i class="fa-solid fa-map-location-dot"></i> My Saved Addresses (${savedAddrs.length})</h3>
+            ${savedAddrs.length === 0
+              ? `<div class="empty-state"><i class="fa-solid fa-house"></i>No saved addresses yet. Add your Home or Work address for 1-tap checkout.</div>`
+              : `<div style="display:flex; flex-direction:column; gap:10px;">
+                  ${savedAddrs.map(a => `
+                    <div class="saved-addr-card">
+                      <div>
+                        <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:4px;">
+                          <span class="saved-addr-label"><i class="fa-solid ${a.label.toLowerCase().includes('work') ? 'fa-briefcase' : 'fa-house'}"></i> ${escapeHtml(a.label)}</span>
+                          ${a.is_default ? `<span class="pay-verify-pill verified"><i class="fa-solid fa-circle-check"></i> Default</span>` : ''}
+                        </div>
+                        <div style="font-weight:700; font-size:0.86rem;">${escapeHtml(a.address)}</div>
+                        ${(a.landmark || a.note) ? `<div style="font-size:0.75rem; color:var(--text-muted); margin-top:2px;">${escapeHtml(a.landmark || '')} ${a.note ? `• ${escapeHtml(a.note)}` : ''}</div>` : ''}
+                      </div>
+                      <div class="saved-addr-actions">
+                        ${!a.is_default ? `<button type="button" class="btn btn-outline btn-sm" onclick="setDefaultSavedAddress('${escapeHtml(a.id)}')"><i class="fa-solid fa-check"></i> Set Default</button>` : ''}
+                        <button type="button" class="btn btn-danger btn-sm" onclick="deleteSavedAddress('${escapeHtml(a.id)}')" title="Delete"><i class="fa-solid fa-trash"></i></button>
+                      </div>
+                    </div>
+                  `).join('')}
+                </div>`
+            }
+          </div>
+        </div>
+
+      <!-- TAB 6: REWARD POINTS & LOYALTY LEVELS -->
+      ` : `
+        <div class="reward-banner">
+          <div class="reward-banner-emblem">
+            ${renderRewardTierBadge(tierInfo.current, 'lg')}
+          </div>
+          <div style="flex:1; min-width:210px;">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:4px;">
+              <span class="tier-badge-pill" style="color:${escapeHtml(tierInfo.current.color)};">
+                ${renderRewardTierBadge(tierInfo.current, 'xs')} ${escapeHtml(tierInfo.current.name)} Level
+              </span>
+              <span style="font-size:0.74rem; color:var(--text-muted); font-weight:600;">
+                ${tierInfo.next ? `${formatPoints(tierInfo.ptsToNext)} pts to ${escapeHtml(tierInfo.next.name)}` : 'Maximum Tier Reached!'}
+              </span>
+            </div>
+            <div class="reward-points-val">${formatPoints(ptsBalance)} <span style="font-size:0.9rem; font-family:var(--font-sans); font-weight:700;">Points</span></div>
+            <div class="bar-track" style="margin:8px 0 6px; height:8px;">
+              <div class="bar-fill" style="width:${tierInfo.progressPct}%; background-color:${escapeHtml(tierInfo.current.color)};"></div>
+            </div>
+            <div style="font-size:0.76rem; color:var(--text-muted);">
+              Points are credited automatically after your order is delivered. Earn rate: <strong>Rs. ${rCfg.spendPerPoint} = ${formatPoints(rCfg.pointsPerSpend)} Point</strong> • Redeem: <strong>1 Point = ${formatRs(rCfg.pointValue)}</strong> off.
+            </div>
+            <div class="pts-calc-strip">
+              ${[100, 500, 700, 900].map(amt => `
+                <span class="pts-calc-chip">Rs. ${amt} → <strong>${formatPoints(calculateRewardPoints(amt, storeSettings))} pts</strong></span>
+              `).join('')}
+            </div>
+          </div>
+          <div class="reward-banner-right">
+            <div style="font-size:0.72rem; color:var(--text-muted); font-weight:700; text-transform:uppercase;">Redeemable Value</div>
+            <strong style="font-size:1.25rem; color:var(--open-text);">${formatRs(Math.floor(ptsBalance) * rCfg.pointValue)}</strong>
+            ${tierInfo.current.discount_pct > 0 ? `<div style="font-size:0.74rem; color:var(--crimson); font-weight:700; margin-top:4px;"><i class="fa-solid fa-tag"></i> Active Benefit: ${tierInfo.current.discount_pct}% Off${tierInfo.current.free_delivery ? ' + Free Delivery' : ''}</div>` : ''}
+          </div>
+        </div>
+
+        <h3 style="font-size:0.94rem; margin-bottom:10px; color:var(--text-secondary);"><i class="fa-solid fa-layer-group"></i> Loyalty Levels &amp; Badges</h3>
+        <div class="tier-grid">
+          ${tierInfo.tiers.map((t, idx) => {
+            const isCurrent = idx === tierInfo.currentIdx;
+            const isUnlocked = ptsBalance >= t.min;
+            const rangeText = idx === tierInfo.tiers.length - 1 ? `${t.min}+ pts` : `${t.min} – ${t.max} pts`;
+            return `
+              <div class="tier-row-card ${isCurrent ? 'current' : (isUnlocked ? 'unlocked' : '')}">
+                <div style="display:flex; align-items:center; gap:12px; min-width:0;">
+                  <div class="tier-badge-slot ${isUnlocked ? '' : 'is-locked'}">
+                    ${renderRewardTierBadge(t, 'md')}
+                  </div>
+                  <div style="min-width:0;">
+                    <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                      <strong>${escapeHtml(t.name)}</strong>
+                      <span style="font-size:0.72rem; color:var(--text-muted); font-weight:700;">(${rangeText})</span>
+                    </div>
+                    <div style="font-size:0.75rem; color:var(--text-secondary); margin-top:2px;">
+                      ${escapeHtml(t.perk)}
+                      ${t.discount_pct > 0 ? ` • <strong>${t.discount_pct}% Off</strong>` : ''}
+                      ${t.free_delivery ? ' • <strong>Free Delivery</strong>' : ''}
+                    </div>
+                  </div>
+                </div>
+                <span class="pay-verify-pill ${isCurrent ? 'verified' : (isUnlocked ? 'verified' : 'pending')}">
+                  <i class="fa-solid ${isCurrent ? 'fa-circle-check' : (isUnlocked ? 'fa-check' : 'fa-lock')}"></i>
+                  ${isCurrent ? 'Current' : (isUnlocked ? 'Unlocked' : `${t.min} pts`)}
+                </span>
+              </div>
+            `;
+          }).join('')}
+        </div>
       `}
     </div>
   `;
@@ -2853,21 +3250,707 @@ async function handlePaymentReturnCallback() {
 }
 
 /* ==========================================================================
-   8. BOOTSTRAP
+   CUSTOMER POST-DELIVERY ORDER REVIEW SYSTEM (Stars + Quick Tags + Optional Note)
+   ========================================================================== */
+const REVIEW_QUICK_TAGS = ['Hot & Fresh', 'Fast Delivery', 'Great Taste', 'Polite Rider', 'Good Packaging'];
+let activeReviewRating = 0;
+let activeReviewTags = new Set();
+let activeReviewOrderCode = '';
+
+function renderInlineOrderReviewCard(order) {
+  if (order.review_rating) {
+    const tags = Array.isArray(order.review_tags) ? order.review_tags : [];
+    return `
+      <div class="review-box review-box-done">
+        <div class="review-box-head">
+          <div>
+            <strong><i class="fa-solid fa-circle-check" style="color:var(--open);"></i> Thank you for your review!</strong>
+            <div style="font-size:0.74rem; color:var(--text-muted); margin-top:2px;">Your feedback helps Khante Pinte &amp; our riders serve you better.</div>
+          </div>
+          <div style="display:flex; align-items:center; gap:6px;">
+            ${renderReviewStarsHtml(order.review_rating)}
+            <strong style="font-size:0.84rem;">${order.review_rating}/5</strong>
+          </div>
+        </div>
+        ${tags.length ? `<div class="review-tags-row">${tags.map(t => `<span class="review-tag-pill">${escapeHtml(t)}</span>`).join('')}</div>` : ''}
+        ${order.review_note ? `<div class="review-note-quote">"${escapeHtml(order.review_note)}"</div>` : ''}
+      </div>
+    `;
+  }
+
+  activeReviewOrderCode = order.order_code;
+  activeReviewRating = activeReviewRating || 5;
+  return `
+    <div class="review-box">
+      <div class="review-box-head">
+        <div>
+          <strong><i class="fa-solid fa-star" style="color:#d97706;"></i> Rate Your Delivered Order</strong>
+          <div style="font-size:0.75rem; color:var(--text-muted); margin-top:2px;">How was the food &amp; delivery experience? Add an optional note if you'd like.</div>
+        </div>
+      </div>
+
+      <div class="review-star-picker" id="inlineReviewStars" role="radiogroup" aria-label="Order Rating">
+        ${[1, 2, 3, 4, 5].map(n => `
+          <button type="button" class="review-star-btn ${n <= activeReviewRating ? 'active' : ''}" onclick="setReviewRating(${n}, 'inline')" aria-label="${n} stars">
+            <i class="${n <= activeReviewRating ? 'fa-solid' : 'fa-regular'} fa-star"></i>
+          </button>
+        `).join('')}
+        <span class="review-rating-caption" id="inlineReviewCaption">${getRatingCaption(activeReviewRating)}</span>
+      </div>
+
+      <div class="review-tags-picker" id="inlineReviewTags">
+        ${REVIEW_QUICK_TAGS.map(t => `
+          <button type="button" class="chip ${activeReviewTags.has(t) ? 'active' : ''}" onclick="toggleReviewTag('${escapeHtml(t)}', this)">${escapeHtml(t)}</button>
+        `).join('')}
+      </div>
+
+      <textarea id="inlineReviewNote" class="form-textarea" rows="2" maxlength="500" placeholder="Optional note (e.g. Momo was piping hot, rider arrived right on time)..."></textarea>
+      ${!currentUser ? `<input type="tel" id="inlineReviewPhone" class="form-input" value="${escapeHtml(order.customer_phone || '')}" placeholder="Confirm order phone number" />` : ''}
+
+      <button type="button" id="inlineReviewSubmitBtn" class="btn btn-primary btn-sm" onclick="submitOrderReview('${escapeHtml(order.order_code)}', 'inline')">
+        <i class="fa-solid fa-paper-plane"></i> Submit Review
+      </button>
+    </div>
+  `;
+}
+
+function getRatingCaption(n) {
+  const map = { 1: 'Poor', 2: 'Fair', 3: 'Good', 4: 'Very Good', 5: 'Excellent!' };
+  return map[n] || 'Select rating';
+}
+
+function setReviewRating(num, scope) {
+  activeReviewRating = num;
+  const wrap = document.getElementById(scope === 'modal' ? 'modalReviewStars' : 'inlineReviewStars');
+  const cap = document.getElementById(scope === 'modal' ? 'modalReviewCaption' : 'inlineReviewCaption');
+  if (wrap) {
+    wrap.querySelectorAll('.review-star-btn').forEach((btn, idx) => {
+      const active = (idx + 1) <= num;
+      btn.classList.toggle('active', active);
+      const ic = btn.querySelector('i');
+      if (ic) ic.className = `${active ? 'fa-solid' : 'fa-regular'} fa-star`;
+    });
+  }
+  if (cap) cap.textContent = getRatingCaption(num);
+}
+
+function toggleReviewTag(tag, btn) {
+  if (activeReviewTags.has(tag)) {
+    activeReviewTags.delete(tag);
+    btn?.classList.remove('active');
+  } else {
+    activeReviewTags.add(tag);
+    btn?.classList.add('active');
+  }
+}
+
+function ensureOrderReviewModal() {
+  let m = document.getElementById('orderReviewModal');
+  if (m) return m;
+  m = document.createElement('div');
+  m.id = 'orderReviewModal';
+  m.className = 'modal-backdrop';
+  m.style.zIndex = '112';
+  m.setAttribute('onclick', "if(event.target===this) closeModal('orderReviewModal')");
+  m.innerHTML = `
+    <div class="modal-sheet" style="max-width:440px;">
+      <div class="sheet-handle"></div>
+      <div class="modal-head">
+        <h3 class="modal-title"><i class="fa-solid fa-star" style="color:#d97706;"></i> RATE YOUR ORDER</h3>
+        <button type="button" class="close-btn" onclick="closeModal('orderReviewModal')" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <div id="orderReviewModalBody"></div>
+    </div>
+  `;
+  document.body.appendChild(m);
+  return m;
+}
+
+function openOrderReviewModal(orderCode) {
+  ensureOrderReviewModal();
+  activeReviewOrderCode = orderCode;
+  activeReviewRating = 5;
+  activeReviewTags = new Set();
+
+  const body = document.getElementById('orderReviewModalBody');
+  if (!body) return;
+  body.innerHTML = `
+    <div class="form-grid">
+      <p class="panel-sub" style="margin:0;">Order <strong>${escapeHtml(orderCode)}</strong> delivered! Share your rating and an optional note.</p>
+
+      <div class="review-star-picker" id="modalReviewStars" role="radiogroup" aria-label="Order Rating">
+        ${[1, 2, 3, 4, 5].map(n => `
+          <button type="button" class="review-star-btn active" onclick="setReviewRating(${n}, 'modal')" aria-label="${n} stars">
+            <i class="fa-solid fa-star"></i>
+          </button>
+        `).join('')}
+        <span class="review-rating-caption" id="modalReviewCaption">Excellent!</span>
+      </div>
+
+      <div class="review-tags-picker">
+        ${REVIEW_QUICK_TAGS.map(t => `
+          <button type="button" class="chip" onclick="toggleReviewTag('${escapeHtml(t)}', this)">${escapeHtml(t)}</button>
+        `).join('')}
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">Optional Note</label>
+        <textarea id="modalReviewNote" class="form-textarea" rows="3" maxlength="500" placeholder="Tell us what you liked or what we can improve (optional)..."></textarea>
+      </div>
+
+      <button type="button" id="modalReviewSubmitBtn" class="btn btn-primary btn-block" onclick="submitOrderReview('${escapeHtml(orderCode)}', 'modal')">
+        <i class="fa-solid fa-paper-plane"></i> Submit Review
+      </button>
+    </div>
+  `;
+  openModal('orderReviewModal');
+}
+
+async function submitOrderReview(orderCode, scope) {
+  if (!activeReviewRating || activeReviewRating < 1 || activeReviewRating > 5) {
+    return showToast('Please pick a star rating from 1 to 5.', 'error', 'Rating Required');
+  }
+  const noteEl = document.getElementById(scope === 'modal' ? 'modalReviewNote' : 'inlineReviewNote');
+  const phoneEl = document.getElementById('inlineReviewPhone');
+  const btn = document.getElementById(scope === 'modal' ? 'modalReviewSubmitBtn' : 'inlineReviewSubmitBtn');
+  const note = (noteEl?.value || '').trim();
+  const verifyPhone = (phoneEl?.value || trackedOrder?.customer_phone || '').trim();
+
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner-inline"></span> Submitting...';
+  }
+  try {
+    const res = await callKhanteApi({
+      action: 'submit_order_review',
+      order_code: orderCode,
+      rating: activeReviewRating,
+      note,
+      tags: Array.from(activeReviewTags),
+      verify_phone: verifyPhone
+    });
+
+    activeReviewTags = new Set();
+    if (trackedOrder && trackedOrder.order_code === orderCode) {
+      trackedOrder = res.order;
+      renderTrackedOrderResult();
+    }
+    if (currentUser) {
+      await loadCurrentUserOrders();
+      if (currentView === 'account') renderAccountView();
+    }
+    if (scope === 'modal') closeModal('orderReviewModal');
+    showToast('Thank you for reviewing your order!', 'success', 'Review Submitted');
+  } catch (err) {
+    showToast(err.message || 'Could not submit review.', 'error', 'Review Failed');
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = '<i class="fa-solid fa-paper-plane"></i> Submit Review';
+    }
+  }
+}
+
+/* ==========================================================================
+   8. 2ND CUSTOMER UI (MODERN APP VIEW) — Banner Slideshow, Quick Picks & Mind Grid
+   ========================================================================== */
+const V2_MIND_CATEGORIES = [
+  { id: 'all',        label: 'All Menus',      img: 'assets/logo.jpg' },
+  { id: 'momo',       label: 'Momo',           img: 'assets/menu/momo-steam.jpg' },
+  { id: 'khaja',      label: 'Khaja',          img: 'assets/menu/chowmein.jpg' },
+  { id: 'starter',    label: 'Starter',        img: 'assets/menu/lollipop.jpg' },
+  { id: 'shitan',     label: 'Shitan',         img: 'assets/menu/sekuwa.jpg' },
+  { id: 'bhojan',     label: 'Bhojan',         img: 'assets/menu/biryani.jpg' },
+  { id: 'curry',      label: 'Curry & Gravy',  img: 'assets/menu/butter-chicken.jpg' },
+  { id: 'pizza',      label: 'Pizza',          img: 'assets/menu/pizza.jpg' },
+  { id: 'burger',     label: 'Burger',         img: 'assets/menu/burger.jpg' },
+  { id: 'salad',      label: 'Salad',          img: 'assets/menu/salad.jpg' },
+  { id: 'sweets',     label: 'Cakes & Sweets', img: 'assets/menu/cake.jpg' },
+  { id: 'beverages',  label: 'Beverages',      img: 'assets/menu/coke.jpg' },
+  { id: 'liquors',    label: 'Liquors',        img: 'assets/menu/old-durbar.jpg' },
+  { id: 'party',      label: 'Party',          img: 'assets/menu/party-default.jpg' },
+  { id: 'cigarettes', label: 'Cigarettes',     img: 'assets/menu/cigarette-default.jpg' }
+];
+
+const V2_CATEGORY_LABELS = {
+  all: 'MENU',
+  momo: 'MOMO',
+  khaja: 'KHAJA & CHOWMEIN',
+  starter: 'STARTERS',
+  shitan: 'SHITAN & SEKUWA',
+  bhojan: 'BHOJAN & BIRYANI',
+  curry: 'CURRY & GRAVY',
+  pizza: 'PIZZA',
+  burger: 'BURGER',
+  salad: 'SALAD',
+  sweets: 'CAKES & SWEETS',
+  beverages: 'BEVERAGES',
+  liquors: 'LIQUORS',
+  party: 'PARTY SUPPLIES',
+  cigarettes: 'CIGARETTES'
+};
+
+function getActiveCustomerUiMode() {
+  return storeSettings?.customer_ui_mode === 'v2' ? 'v2' : 'v1';
+}
+
+function applyCustomerUiMode() {
+  const mode = getActiveCustomerUiMode();
+  document.documentElement.setAttribute('data-customer-ui', mode);
+  if (mode === 'v2') {
+    startV2BannerAutoplay();
+  } else {
+    stopV2BannerAutoplay();
+  }
+}
+
+function updateV2SectionHeading() {
+  const heading = document.getElementById('menuSectionHeading');
+  const resetBtn = document.getElementById('v2ActiveFilterReset');
+  const q = (document.getElementById('menuSearchInput')?.value || '').trim();
+  const isFiltered = activeCategory !== 'all' || activeDiet !== 'all' || Boolean(q);
+  if (heading) {
+    if (q) {
+      heading.textContent = `RESULTS FOR "${q.toUpperCase()}"`;
+    } else if (activeDiet === 'offers') {
+      heading.textContent = 'SPECIAL OFFERS';
+    } else if (activeDiet === 'veg') {
+      heading.textContent = activeCategory === 'all' ? 'VEG MENU' : `VEG ${V2_CATEGORY_LABELS[activeCategory] || activeCategory.toUpperCase()}`;
+    } else if (activeDiet === 'nonveg') {
+      heading.textContent = activeCategory === 'all' ? 'NON-VEG MENU' : `NON-VEG ${V2_CATEGORY_LABELS[activeCategory] || activeCategory.toUpperCase()}`;
+    } else {
+      heading.textContent = V2_CATEGORY_LABELS[activeCategory] || 'MENU';
+    }
+  }
+  if (resetBtn) {
+    resetBtn.classList.toggle('hidden', !isFiltered);
+  }
+}
+
+function onV2SearchInput(val) {
+  const mainSearch = document.getElementById('menuSearchInput');
+  if (mainSearch) mainSearch.value = val;
+  const clearBtn = document.getElementById('v2SearchClearBtn');
+  if (clearBtn) clearBtn.classList.toggle('hidden', !String(val || '').trim());
+  renderMenu();
+}
+
+function clearSearchInputsOnly() {
+  const v2In = document.getElementById('v2MenuSearchInput');
+  const mainIn = document.getElementById('menuSearchInput');
+  if (v2In) v2In.value = '';
+  if (mainIn) mainIn.value = '';
+  document.getElementById('v2SearchClearBtn')?.classList.add('hidden');
+}
+
+function clearV2Search() {
+  clearSearchInputsOnly();
+  renderMenu();
+}
+
+function syncV2TopTabHighlight(tabKey) {
+  let activeBtn = null;
+  document.querySelectorAll('#v2TopTabs .v2-utab').forEach(b => {
+    const isAct = b.dataset.v2tab === tabKey;
+    b.classList.toggle('active', isAct);
+    if (isAct) activeBtn = b;
+  });
+  if (activeBtn && typeof activeBtn.scrollIntoView === 'function') {
+    activeBtn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+  }
+}
+
+function setV2TopTab(tab, btn) {
+  clearSearchInputsOnly();
+  syncV2TopTabHighlight(tab);
+  if (tab === 'home') {
+    activeCategory = 'all';
+    activeDiet = 'all';
+    syncV1Controls();
+    renderV2MindGrid();
+    renderMenu();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  } else if (tab === 'all') {
+    activeCategory = 'all';
+    activeDiet = 'all';
+    syncV1Controls();
+    renderV2MindGrid();
+    renderMenu();
+    document.getElementById('menuCatalog')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } else if (tab === 'nonveg') {
+    activeCategory = 'all';
+    activeDiet = 'nonveg';
+    syncV1Controls();
+    renderV2MindGrid();
+    renderMenu();
+    document.getElementById('menuCatalog')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } else if (tab === 'veg') {
+    activeCategory = 'all';
+    activeDiet = 'veg';
+    syncV1Controls();
+    renderV2MindGrid();
+    renderMenu();
+    document.getElementById('menuCatalog')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } else if (tab === 'offers') {
+    activeCategory = 'all';
+    activeDiet = 'offers';
+    syncV1Controls();
+    renderV2MindGrid();
+    renderMenu();
+    showOffersCelebrationModal();
+    document.getElementById('menuCatalog')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } else {
+    activeCategory = tab;
+    activeDiet = 'all';
+    syncV1Controls();
+    renderV2MindGrid();
+    renderMenu();
+    document.getElementById('menuCatalog')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+}
+
+function syncV1Controls() {
+  document.querySelectorAll('#categoryTabs .cat-btn').forEach(b => {
+    const oc = b.getAttribute('onclick') || '';
+    b.classList.toggle('active', oc.includes(`'${activeCategory}'`));
+  });
+  document.querySelectorAll('#dietFilterTabs .chip').forEach(b => {
+    const oc = b.getAttribute('onclick') || '';
+    b.classList.toggle('active', oc.includes(`'${activeDiet}'`));
+  });
+}
+
+function setV2Category(cat) {
+  clearSearchInputsOnly();
+  activeCategory = cat;
+  activeDiet = 'all';
+  syncV1Controls();
+  syncV2TopTabHighlight(cat === 'all' ? 'all' : cat);
+  renderV2MindGrid();
+  renderMenu();
+  document.getElementById('menuCatalog')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function resetV2Filters() {
+  activeCategory = 'all';
+  activeDiet = 'all';
+  clearV2Search();
+  syncV1Controls();
+  syncV2TopTabHighlight('home');
+  renderV2MindGrid();
+  renderMenu();
+}
+
+function v2PickFeaturedItem(itemName, cat) {
+  activeCategory = cat || 'all';
+  activeDiet = 'all';
+  const v2In = document.getElementById('v2MenuSearchInput');
+  const mainIn = document.getElementById('menuSearchInput');
+  if (v2In) v2In.value = itemName || '';
+  if (mainIn) mainIn.value = itemName || '';
+  document.getElementById('v2SearchClearBtn')?.classList.toggle('hidden', !itemName);
+  syncV1Controls();
+  syncV2TopTabHighlight(cat === 'liquors' ? 'liquors' : 'home');
+  renderV2MindGrid();
+  renderMenu();
+  document.getElementById('menuCatalog')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function v2BannerAction(actionType) {
+  if (actionType === 'offers') {
+    const hasOffers = menuItems.some(m => m.available && getOfferPercent(m) > 0);
+    if (hasOffers) {
+      setV2TopTab('offers');
+    } else {
+      setV2Category('momo');
+    }
+  } else if (actionType === 'top_menu') {
+    setV2Category('momo');
+  } else if (actionType === 'liquors') {
+    setV2Category('liquors');
+  } else if (actionType === 'rewards') {
+    openAccountTab('rewards');
+  }
+}
+
+function renderV2HomeWidgets() {
+  renderV2BannerSlideshow();
+  renderV2FeaturedStrip();
+  renderV2MindGrid();
+  renderV2OffersShowcase();
+}
+
+function renderV2BannerSlideshow() {
+  const track = document.getElementById('v2BannerTrack');
+  const dotsWrap = document.getElementById('v2BannerDots');
+  if (!track || !dotsWrap) return;
+
+  const offerItems = menuItems
+    .filter(m => m.available && getOfferPercent(m) > 0)
+    .sort((a, b) => getOfferPercent(b) - getOfferPercent(a));
+  const topOffer = offerItems[0] || null;
+  const topOfferPct = topOffer ? getOfferPercent(topOffer) : 0;
+
+  const topMomo = menuItems.find(m => m.available && m.category === 'momo') || null;
+  const topLiquor = menuItems.find(m => m.available && m.category === 'liquors' && /old durbar|red label|signature/i.test(m.name))
+    || menuItems.find(m => m.available && m.category === 'liquors')
+    || null;
+
+  const sFee = Number(storeSettings.short_delivery_fee ?? 100);
+  const lFee = Number(storeSettings.long_delivery_fee ?? 150);
+
+  const slides = [
+    topOffer ? {
+      theme: 'offer',
+      tag: `-${topOfferPct}% OFF`,
+      title: topOffer.name,
+      sub: `${offerItems.length} special deal${offerItems.length > 1 ? 's' : ''} live right now`,
+      priceBadge: `${formatRs(getEffectivePrice(topOffer))}`,
+      cta: 'ORDER NOW',
+      img: resolveMenuImage(topOffer),
+      action: 'offers'
+    } : {
+      theme: 'offer',
+      tag: 'SPECIAL',
+      title: 'HOT MOMO & SEKUWA',
+      sub: `Biratnagar • 9 PM – 4 AM • Delivery Rs. ${sFee}–${lFee}`,
+      priceBadge: topMomo ? `From ${formatRs(getEffectivePrice(topMomo))}` : 'Fresh Grill',
+      cta: 'ORDER NOW',
+      img: 'assets/menu/sekuwa.jpg',
+      action: 'top_menu'
+    },
+    {
+      theme: 'topmenu',
+      tag: 'TOP MENU',
+      title: 'STEAM & JHOL MOMO',
+      sub: 'Prepared hot to order — Steam, Fry, Kothey & Chili',
+      priceBadge: topMomo ? `${formatRs(getEffectivePrice(topMomo))}` : 'Fresh Hot',
+      cta: 'ORDER NOW',
+      img: 'assets/menu/momo-steam.jpg',
+      action: 'top_menu'
+    },
+    {
+      theme: 'liquors',
+      tag: 'LIQUORS',
+      title: 'CHILLED NIGHT BAR',
+      sub: 'Whisky, Beer, Vodka & Mixers delivered fast',
+      priceBadge: topLiquor ? `${formatRs(getEffectivePrice(topLiquor))}+` : 'In Stock',
+      cta: 'SHOP NOW',
+      img: topLiquor ? resolveMenuImage(topLiquor) : 'assets/menu/old-durbar.jpg',
+      action: 'liquors'
+    },
+    {
+      theme: 'rewards',
+      tag: 'REWARDS',
+      title: 'EARN REWARD POINTS',
+      sub: '1 Pt per Rs. 500 • Unlock up to 15% OFF & Free Delivery',
+      priceBadge: 'VIP Perks',
+      cta: 'VIEW TIERS',
+      img: 'assets/menu/biryani.jpg',
+      action: 'rewards'
+    }
+  ];
+
+  v2BannerTotal = slides.length;
+  track.innerHTML = slides.map(s => `
+    <div class="v2-banner-slide v2-banner-${s.theme}" onclick="v2BannerAction('${s.action}')">
+      <div class="v2-banner-content">
+        <span class="v2-banner-tag">${escapeHtml(s.tag)}</span>
+        <h3 class="v2-banner-title">${escapeHtml(s.title)}</h3>
+        <p class="v2-banner-sub">${escapeHtml(s.sub)}</p>
+        <div class="v2-banner-foot">
+          <span class="v2-banner-cta">${escapeHtml(s.cta)}</span>
+          <span class="v2-banner-price">${escapeHtml(s.priceBadge)}</span>
+        </div>
+      </div>
+      <div class="v2-banner-art">
+        <img src="${escapeHtml(s.img)}" alt="${escapeHtml(s.title)}" loading="eager" />
+      </div>
+    </div>
+  `).join('');
+
+  dotsWrap.innerHTML = slides.map((_, i) => `
+    <button type="button" class="v2-banner-dot ${i === v2BannerIndex ? 'active' : ''}" onclick="goV2Banner(${i})" aria-label="Slide ${i + 1}"></button>
+  `).join('');
+
+  if (!track.dataset.v2Bound) {
+    track.dataset.v2Bound = '1';
+    let scrollDebounce = null;
+    track.addEventListener('scroll', () => {
+      clearTimeout(scrollDebounce);
+      scrollDebounce = setTimeout(() => {
+        const firstSlide = track.querySelector('.v2-banner-slide');
+        if (!firstSlide) return;
+        const stepW = firstSlide.offsetWidth + 12;
+        if (stepW > 0) {
+          v2BannerIndex = Math.max(0, Math.min(v2BannerTotal - 1, Math.round(track.scrollLeft / stepW)));
+          updateV2BannerDots();
+        }
+      }, 80);
+    }, { passive: true });
+    track.addEventListener('mouseenter', stopV2BannerAutoplay);
+    track.addEventListener('mouseleave', () => { if (getActiveCustomerUiMode() === 'v2') startV2BannerAutoplay(); });
+    track.addEventListener('touchstart', stopV2BannerAutoplay, { passive: true });
+    track.addEventListener('touchend', () => { if (getActiveCustomerUiMode() === 'v2') startV2BannerAutoplay(); }, { passive: true });
+  }
+}
+
+function updateV2BannerDots() {
+  document.querySelectorAll('#v2BannerDots .v2-banner-dot').forEach((d, idx) => {
+    d.classList.toggle('active', idx === v2BannerIndex);
+  });
+}
+
+function goV2Banner(idx) {
+  const track = document.getElementById('v2BannerTrack');
+  if (!track || v2BannerTotal <= 0) return;
+  v2BannerIndex = ((idx % v2BannerTotal) + v2BannerTotal) % v2BannerTotal;
+  const firstSlide = track.querySelector('.v2-banner-slide');
+  const stepW = firstSlide ? (firstSlide.offsetWidth + 12) : track.clientWidth;
+  track.scrollTo({ left: v2BannerIndex * stepW, behavior: 'smooth' });
+  updateV2BannerDots();
+}
+
+function stepV2Banner(dir) {
+  goV2Banner(v2BannerIndex + dir);
+}
+
+function startV2BannerAutoplay() {
+  stopV2BannerAutoplay();
+  v2BannerTimer = setInterval(() => {
+    if (getActiveCustomerUiMode() !== 'v2' || currentView !== 'menu') return;
+    if (document.querySelector('.modal-backdrop.open')) return;
+    goV2Banner(v2BannerIndex + 1);
+  }, 4500);
+}
+
+function stopV2BannerAutoplay() {
+  if (v2BannerTimer) {
+    clearInterval(v2BannerTimer);
+    v2BannerTimer = null;
+  }
+}
+
+function renderV2FeaturedStrip() {
+  const strip = document.getElementById('v2FeaturedStrip');
+  if (!strip) return;
+  const preferredCats = ['momo', 'shitan', 'khaja', 'bhojan', 'pizza', 'sweets', 'liquors', 'beverages'];
+  const picks = [];
+  const usedIds = new Set();
+
+  for (const cat of preferredCats) {
+    const match = menuItems.find(m => m.available && m.category === cat && !usedIds.has(m.id));
+    if (match) {
+      picks.push(match);
+      usedIds.add(match.id);
+    }
+  }
+  if (picks.length === 0) {
+    strip.innerHTML = '';
+    return;
+  }
+
+  strip.innerHTML = picks.map(item => {
+    const offPct = getOfferPercent(item);
+    return `
+      <button type="button" class="v2-feat-tile" onclick="v2PickFeaturedItem('${escapeHtml(item.name).replace(/'/g, '')}', '${escapeHtml(item.category)}')">
+        <div class="v2-feat-img-box">
+          <img src="${escapeHtml(resolveMenuImage(item))}" alt="${escapeHtml(item.name)}" loading="lazy" />
+          ${offPct > 0 ? `<span class="v2-feat-off">-${offPct}%</span>` : ''}
+        </div>
+        <span class="v2-feat-name">${escapeHtml(item.name)}</span>
+        <span class="v2-feat-price">${formatRs(getEffectivePrice(item))}</span>
+      </button>
+    `;
+  }).join('');
+}
+
+function renderV2MindGrid() {
+  const grid = document.getElementById('v2MindGrid');
+  if (!grid) return;
+  grid.innerHTML = V2_MIND_CATEGORIES.map(c => `
+    <button type="button" class="v2-mind-card ${activeCategory === c.id && activeDiet === 'all' ? 'active' : ''}" onclick="setV2Category('${c.id}')">
+      <span class="v2-mind-label">${escapeHtml(c.label)}</span>
+      <div class="v2-mind-img-wrap">
+        <img src="${escapeHtml(c.img)}" alt="${escapeHtml(c.label)}" loading="lazy" />
+      </div>
+    </button>
+  `).join('');
+}
+
+function renderV2OffersShowcase() {
+  const box = document.getElementById('v2OffersShowcase');
+  if (!box) return;
+  const offerItems = menuItems
+    .filter(m => m.available && getOfferPercent(m) > 0)
+    .sort((a, b) => getOfferPercent(b) - getOfferPercent(a));
+
+  if (offerItems.length === 0) {
+    box.classList.add('hidden');
+    box.innerHTML = '';
+    return;
+  }
+
+  const storeOpen = isStoreCurrentlyOpen();
+  box.classList.remove('hidden');
+  box.innerHTML = `
+    <div class="v2-sec-head">
+      <h2 class="v2-sec-title v2-offers-title">KHANTE PINTE OFFERS</h2>
+      <button type="button" class="v2-sec-action" onclick="setV2TopTab('offers')">View All (${offerItems.length})</button>
+    </div>
+    <div class="v2-offers-rail">
+      ${offerItems.slice(0, 8).map(item => {
+        const eff = getEffectivePrice(item);
+        const pct = getOfferPercent(item);
+        const inCart = cart.find(c => c.id === item.id);
+        const qty = inCart ? inCart.qty : 0;
+        return `
+          <div class="v2-offer-card">
+            <div class="v2-offer-img">
+              <img src="${escapeHtml(resolveMenuImage(item))}" alt="${escapeHtml(item.name)}" loading="lazy" />
+              <span class="v2-offer-badge">-${pct}% OFF</span>
+            </div>
+            <div class="v2-offer-body">
+              <div class="v2-offer-name">${escapeHtml(item.name)}</div>
+              <div class="v2-offer-prices">
+                <strong>${formatRs(eff)}</strong>
+                <span class="price-old">${formatRs(item.price)}</span>
+              </div>
+              ${!storeOpen
+                ? `<span class="closed-item-pill" style="width:100%; justify-content:center; margin-top:6px;"><i class="fa-solid fa-lock"></i> Closed</span>`
+                : qty > 0
+                  ? `<div class="qty-control" style="width:100%; justify-content:space-between; margin-top:6px;">
+                       <button type="button" class="qty-btn" onclick="updateCartQty('${item.id}', -1)"><i class="fa-solid fa-minus"></i></button>
+                       <span class="qty-val">${qty}</span>
+                       <button type="button" class="qty-btn" onclick="updateCartQty('${item.id}', 1)"><i class="fa-solid fa-plus"></i></button>
+                     </div>`
+                  : `<button type="button" class="btn btn-primary btn-sm btn-block" style="margin-top:6px; min-height:32px;" onclick="updateCartQty('${item.id}', 1)"><i class="fa-solid fa-plus"></i> Add</button>`
+              }
+            </div>
+          </div>
+        `;
+      }).join('')}
+    </div>
+  `;
+}
+
+/* ==========================================================================
+   9. BOOTSTRAP
    ========================================================================== */
 document.addEventListener('DOMContentLoaded', () => {
+  // Restore last open customer view if returning (unless payment callback overrides it)
+  try {
+    const savedView = localStorage.getItem(CUSTOMER_VIEW_KEY);
+    if (savedView && ['menu', 'track', 'account'].includes(savedView) && !new URLSearchParams(window.location.search).get('pay_status')) {
+      switchCustomerView(savedView, true);
+    }
+  } catch {}
+
   // Run menu load & session check in parallel for instant startup
   loadMenuAndSettings();
   handlePaymentReturnCallback();
   sb.auth.getSession().then(({ data: { session } }) => handleAuthSessionChange(session));
 
-  sb.auth.onAuthStateChange((event, sess) => {
-    if ((event === 'USER_UPDATED' || event === 'TOKEN_REFRESHED') && currentUser && sess?.user?.id === currentUser.id) {
-      currentUser = sess.user;
-      syncThemeForSession(currentUser);
-      updateAuthUI();
-      return;
-    }
+  sb.auth.onAuthStateChange((_event, sess) => {
     handleAuthSessionChange(sess);
   });
 
