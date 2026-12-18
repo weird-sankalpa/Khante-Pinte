@@ -104,6 +104,61 @@ function random6Digits(): string {
   return String(100000 + (arr[0] % 900000));
 }
 
+function randomDigitsString(digits: number): string {
+  const d = Math.max(6, Math.min(10, Math.floor(digits)));
+  const min = Math.pow(10, d - 1);
+  const span = 9 * min; // e.g. 6 digits -> 900,000; 7 digits -> 9,000,000
+  const arr = new Uint32Array(2);
+  crypto.getRandomValues(arr);
+  // Combine 53 bits of entropy for safe uniform integers up to 10 digits
+  const high = arr[0] & 0x1fffff;
+  const low = arr[1];
+  const rand53 = high * 4294967296 + low;
+  const num = min + (rand53 % span);
+  return String(num);
+}
+
+// Professional 6-digit order ID generator with automatic 6 -> 7 -> 8 -> 9 -> 10 digit scale-up when packed
+async function generateUniqueOrderCode(
+  admin: ReturnType<typeof createClient>
+): Promise<string> {
+  for (let digits = 6; digits <= 10; digits++) {
+    const capacity = 9 * Math.pow(10, digits - 1);
+    const pattern = "KP-" + "_".repeat(digits);
+    const { count } = await admin
+      .from("orders")
+      .select("id", { count: "exact", head: true })
+      .like("order_code", pattern);
+
+    // If this digit tier is >= 90% packed, seamlessly escalate to the next digit length (6 -> 7 -> 8...)
+    if (typeof count === "number" && count >= Math.floor(capacity * 0.9)) {
+      continue;
+    }
+
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const candidate = `KP-${randomDigitsString(digits)}`;
+      const { data: exists } = await admin
+        .from("orders")
+        .select("id")
+        .eq("order_code", candidate)
+        .maybeSingle();
+      if (!exists) return candidate;
+    }
+  }
+  return `KP-${Date.now().toString().slice(-10)}`;
+}
+
+const MAX_PASSWORD_ATTEMPTS = 5;
+const PASSWORD_HOLD_MS = 12 * 60 * 1000; // 12 minutes
+
+function formatHoldDuration(sec: number): string {
+  const s = Math.max(1, Math.ceil(sec));
+  const mins = Math.floor(s / 60);
+  const rem = s % 60;
+  if (mins <= 0) return `${rem}s`;
+  return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
+}
+
 const DEFAULT_REWARD_TIERS = [
   { name: "Bronze", min: 0, max: 25, discount_pct: 0, free_delivery: false },
   { name: "Silver", min: 25, max: 40, discount_pct: 3, free_delivery: false },
@@ -761,12 +816,7 @@ Deno.serve(async (req: Request) => {
 
       const total = Math.max(0, subtotal - discount + deliveryFee + riderTip);
 
-      let orderCode = `KP-${Math.floor(1000 + Math.random() * 9000)}`;
-      for (let attempt = 0; attempt < 5; attempt++) {
-        const { data: exists } = await admin.from("orders").select("id").eq("order_code", orderCode).maybeSingle();
-        if (!exists) break;
-        orderCode = `KP-${Math.floor(10000 + Math.random() * 89999)}`;
-      }
+      const orderCode = await generateUniqueOrderCode(admin);
 
       const { data: inserted, error: insErr } = await admin
         .from("orders")
@@ -1269,6 +1319,306 @@ Deno.serve(async (req: Request) => {
         return json({ error: uErr?.message || "Failed to update store settings" }, 500);
       }
       return json({ settings: updated });
+    }
+
+    // CUSTOMER: UPDATE PROFILE (Name, Phone & Email cleanly without JWT bloat or email rate limits)
+    if (action === "update_customer_profile") {
+      if (!callerUser) return json({ error: "Please sign in first." }, 401);
+
+      const fullName = String(body.full_name || "").trim().slice(0, 80);
+      const rawPhone = String(body.phone || "").trim();
+      const newEmail = String(body.email || "").trim().toLowerCase();
+
+      if (!fullName || fullName.length < 2) {
+        return json({ error: "Please enter your full name." }, 400);
+      }
+      if (!isValidRealEmail(newEmail)) {
+        return json({ error: "Please enter a valid email address." }, 400);
+      }
+
+      let normPhone: string | null = null;
+      if (rawPhone) {
+        normPhone = normalizeNepalPhone(rawPhone);
+        if (!normPhone) {
+          return json({ error: "Enter a valid 10-digit Nepal phone number (e.g. 98XXXXXXXX)." }, 400);
+        }
+      }
+
+      const currentEmail = String(callerUser.email || "").trim().toLowerCase();
+      const emailChanged = newEmail !== currentEmail;
+
+      if (emailChanged) {
+        const { data: existingProf } = await admin
+          .from("profiles")
+          .select("id")
+          .ilike("email", newEmail)
+          .neq("id", callerUser.id)
+          .maybeSingle();
+        if (existingProf?.id) {
+          return json({ error: "This email address is already used by another account." }, 409);
+        }
+      }
+
+      // Clean out any legacy base64 avatar_url from user_metadata so JWT stays tiny & fast
+      const prevMeta = { ...(callerUser.user_metadata || {}) };
+      if (typeof prevMeta.avatar_url === "string" && prevMeta.avatar_url.startsWith("data:")) {
+        delete prevMeta.avatar_url;
+      }
+      const nextMeta = {
+        ...prevMeta,
+        full_name: fullName,
+        phone: normPhone || "",
+      };
+
+      const authPayload: Record<string, unknown> = { user_metadata: nextMeta };
+      if (emailChanged) {
+        authPayload.email = newEmail;
+        authPayload.email_confirm = true;
+      }
+
+      const { error: authUpErr } = await admin.auth.admin.updateUserById(callerUser.id, authPayload);
+      if (authUpErr) {
+        const msg = authUpErr.message.toLowerCase();
+        if (msg.includes("already") || msg.includes("exists") || msg.includes("duplicate")) {
+          return json({ error: "This email address is already registered to another account." }, 409);
+        }
+        return json({ error: authUpErr.message }, 400);
+      }
+
+      const { data: updatedProf, error: profErr } = await admin
+        .from("profiles")
+        .update({
+          full_name: fullName,
+          phone: normPhone,
+          email: newEmail,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", callerUser.id)
+        .select("*")
+        .single();
+      if (profErr) return json({ error: profErr.message }, 500);
+
+      return json({ profile: updatedProf, email: newEmail, email_changed: emailChanged });
+    }
+
+    // AUTH: GENERATE NEXT 6->7->8+ DIGIT ORDER CODE (for Owner/Rider self-orders)
+    if (action === "generate_order_code") {
+      if (!callerUser) return json({ error: "Authentication required." }, 401);
+      const orderCode = await generateUniqueOrderCode(admin);
+      return json({ order_code: orderCode });
+    }
+
+    // SECURITY: SERVER-ENFORCED PASSWORD LOGIN (5 wrong attempts -> 12-minute hold)
+    if (action === "secure_password_login") {
+      const email = String(body.email || "").trim().toLowerCase();
+      const password = String(body.password || "");
+      const portal = String(body.portal || "customer").trim().toLowerCase();
+
+      if (!isValidRealEmail(email) || !password) {
+        return json({ error: "Please enter a valid email address and password." }, 400);
+      }
+
+      const rateKey = `login:${portal}:${email}`;
+      const nowMs = Date.now();
+      const { data: rateRow } = await admin
+        .from("login_rate_limits")
+        .select("failed_attempts, locked_until")
+        .eq("rate_key", rateKey)
+        .maybeSingle();
+
+      if (rateRow?.locked_until) {
+        const lockMs = new Date(rateRow.locked_until).getTime();
+        if (lockMs > nowMs) {
+          const remainingSec = Math.ceil((lockMs - nowMs) / 1000);
+          return json(
+            {
+              error: `Too many incorrect password attempts. Login is on hold for ${formatHoldDuration(remainingSec)}.`,
+              locked: true,
+              locked_until: rateRow.locked_until,
+              remaining_seconds: remainingSec,
+              attempts_left: 0,
+            },
+            429
+          );
+        } else {
+          // 12-minute hold expired — reset cleanly for a fresh 5 attempts
+          await admin.from("login_rate_limits").upsert({
+            rate_key: rateKey,
+            failed_attempts: 0,
+            locked_until: null,
+            updated_at: new Date().toISOString(),
+          });
+        }
+      }
+
+      const { data: signInData, error: signInErr } = await anon.auth.signInWithPassword({ email, password });
+
+      if (signInErr || !signInData?.session) {
+        const prevFailed = (rateRow?.locked_until && new Date(rateRow.locked_until).getTime() <= nowMs)
+          ? 0
+          : Number(rateRow?.failed_attempts || 0);
+        const nextFailed = prevFailed + 1;
+        const attemptsLeft = Math.max(0, MAX_PASSWORD_ATTEMPTS - nextFailed);
+
+        if (nextFailed >= MAX_PASSWORD_ATTEMPTS) {
+          const lockedUntilIso = new Date(nowMs + PASSWORD_HOLD_MS).toISOString();
+          await admin.from("login_rate_limits").upsert({
+            rate_key: rateKey,
+            failed_attempts: nextFailed,
+            locked_until: lockedUntilIso,
+            updated_at: new Date().toISOString(),
+          });
+          return json(
+            {
+              error: "Incorrect password 5 times. Login is now on hold for 12 minutes. Please try again later.",
+              locked: true,
+              locked_until: lockedUntilIso,
+              remaining_seconds: Math.floor(PASSWORD_HOLD_MS / 1000),
+              attempts_left: 0,
+              failed_attempts: nextFailed,
+            },
+            429
+          );
+        }
+
+        await admin.from("login_rate_limits").upsert({
+          rate_key: rateKey,
+          failed_attempts: nextFailed,
+          locked_until: null,
+          updated_at: new Date().toISOString(),
+        });
+
+        return json(
+          {
+            error: `Incorrect email or password. ${attemptsLeft} attempt${attemptsLeft === 1 ? "" : "s"} left before a 12-minute hold.`,
+            locked: false,
+            attempts_left: attemptsLeft,
+            failed_attempts: nextFailed,
+          },
+          401
+        );
+      }
+
+      // Login succeeded — clear any failed attempts
+      await admin.from("login_rate_limits").upsert({
+        rate_key: rateKey,
+        failed_attempts: 0,
+        locked_until: null,
+        updated_at: new Date().toISOString(),
+      });
+
+      return json({
+        session: {
+          access_token: signInData.session.access_token,
+          refresh_token: signInData.session.refresh_token,
+        },
+        user: signInData.user,
+      });
+    }
+
+    // CUSTOMER: RELIABLE PASSWORD CHANGE (Verifies current password with 5-attempt / 12-min hold, updates cleanly)
+    if (action === "change_customer_password") {
+      if (!callerUser || !callerUser.email) {
+        return json({ error: "Please sign in first." }, 401);
+      }
+
+      const currentPassword = String(body.current_password || "");
+      const newPassword = String(body.new_password || "");
+      if (!currentPassword) return json({ error: "Enter your current password." }, 400);
+      if (newPassword.length < 6) return json({ error: "New password must be at least 6 characters." }, 400);
+      if (newPassword === currentPassword) {
+        return json({ error: "New password must be different from your current password." }, 400);
+      }
+
+      const email = String(callerUser.email).trim().toLowerCase();
+      const rateKey = `pwchange:${email}`;
+      const nowMs = Date.now();
+      const { data: rateRow } = await admin
+        .from("login_rate_limits")
+        .select("failed_attempts, locked_until")
+        .eq("rate_key", rateKey)
+        .maybeSingle();
+
+      if (rateRow?.locked_until) {
+        const lockMs = new Date(rateRow.locked_until).getTime();
+        if (lockMs > nowMs) {
+          const remainingSec = Math.ceil((lockMs - nowMs) / 1000);
+          return json(
+            {
+              error: `Too many wrong current password attempts. Please wait ${formatHoldDuration(remainingSec)} before trying again.`,
+              locked: true,
+              locked_until: rateRow.locked_until,
+              remaining_seconds: remainingSec,
+              attempts_left: 0,
+            },
+            429
+          );
+        }
+      }
+
+      const { error: verifyErr } = await anon.auth.signInWithPassword({ email, password: currentPassword });
+      if (verifyErr) {
+        const prevFailed = (rateRow?.locked_until && new Date(rateRow.locked_until).getTime() <= nowMs)
+          ? 0
+          : Number(rateRow?.failed_attempts || 0);
+        const nextFailed = prevFailed + 1;
+        const attemptsLeft = Math.max(0, MAX_PASSWORD_ATTEMPTS - nextFailed);
+
+        if (nextFailed >= MAX_PASSWORD_ATTEMPTS) {
+          const lockedUntilIso = new Date(nowMs + PASSWORD_HOLD_MS).toISOString();
+          await admin.from("login_rate_limits").upsert({
+            rate_key: rateKey,
+            failed_attempts: nextFailed,
+            locked_until: lockedUntilIso,
+            updated_at: new Date().toISOString(),
+          });
+          return json(
+            {
+              error: "Incorrect current password 5 times. Password change is on hold for 12 minutes.",
+              locked: true,
+              locked_until: lockedUntilIso,
+              remaining_seconds: Math.floor(PASSWORD_HOLD_MS / 1000),
+              attempts_left: 0,
+            },
+            429
+          );
+        }
+
+        await admin.from("login_rate_limits").upsert({
+          rate_key: rateKey,
+          failed_attempts: nextFailed,
+          locked_until: null,
+          updated_at: new Date().toISOString(),
+        });
+
+        return json(
+          {
+            error: `Current password is incorrect. ${attemptsLeft} attempt${attemptsLeft === 1 ? "" : "s"} left before a 12-minute hold.`,
+            locked: false,
+            attempts_left: attemptsLeft,
+          },
+          401
+        );
+      }
+
+      const { error: upErr } = await admin.auth.admin.updateUserById(callerUser.id, { password: newPassword });
+      if (upErr) return json({ error: upErr.message }, 500);
+
+      // Clear rate limits on success
+      await admin.from("login_rate_limits").upsert({
+        rate_key: rateKey,
+        failed_attempts: 0,
+        locked_until: null,
+        updated_at: new Date().toISOString(),
+      });
+
+      const { data: freshSign } = await anon.auth.signInWithPassword({ email, password: newPassword });
+      return json({
+        success: true,
+        session: freshSign?.session
+          ? { access_token: freshSign.session.access_token, refresh_token: freshSign.session.refresh_token }
+          : null,
+      });
     }
 
     return json({ error: `Unknown action: ${action}` }, 400);

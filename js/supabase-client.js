@@ -116,9 +116,153 @@ async function callKhanteApi(payload) {
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || `Request failed (${res.status})`);
+    const err = new Error(data.error || `Request failed (${res.status})`);
+    err.status = res.status;
+    err.data = data;
+    throw err;
   }
   return data;
+}
+
+/* ==========================================================================
+   SHOW / HIDE PASSWORD EYE ICON & 5-ATTEMPT / 12-MIN HOLD HELPERS
+   ========================================================================== */
+const KP_EYE_SHOW_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
+const KP_EYE_HIDE_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.4 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3.6 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>';
+
+function kpTogglePasswordVisibility(inputId, btn) {
+  const inp = document.getElementById(inputId);
+  if (!inp) return;
+  const showing = inp.type === 'text';
+  inp.type = showing ? 'password' : 'text';
+  const nextVisible = !showing;
+  if (btn) {
+    btn.innerHTML = nextVisible ? KP_EYE_HIDE_SVG : KP_EYE_SHOW_SVG;
+    btn.classList.toggle('is-visible', nextVisible);
+    const lbl = nextVisible ? 'Hide password' : 'Show password';
+    btn.title = lbl;
+    btn.setAttribute('aria-label', lbl);
+    btn.setAttribute('aria-pressed', nextVisible ? 'true' : 'false');
+  }
+}
+
+const _kpHoldTimers = {};
+function kpFormatHoldTimer(sec) {
+  const s = Math.max(0, Math.ceil(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return m > 0 ? `${m}m ${String(r).padStart(2, '0')}s` : `${r}s`;
+}
+
+function kpGetLocalHoldUntil(key) {
+  try {
+    const raw = localStorage.getItem(`kp_pw_hold_${key}`);
+    if (!raw) return 0;
+    const ms = Number(raw);
+    if (!Number.isFinite(ms) || ms <= Date.now()) {
+      localStorage.removeItem(`kp_pw_hold_${key}`);
+      return 0;
+    }
+    return ms;
+  } catch { return 0; }
+}
+
+function kpSetLocalHoldUntil(key, isoOrMs) {
+  const ms = typeof isoOrMs === 'number' ? isoOrMs : new Date(isoOrMs).getTime();
+  if (!Number.isFinite(ms) || ms <= Date.now()) {
+    try { localStorage.removeItem(`kp_pw_hold_${key}`); } catch {}
+    return 0;
+  }
+  try { localStorage.setItem(`kp_pw_hold_${key}`, String(ms)); } catch {}
+  return ms;
+}
+
+function kpStartHoldCountdown(key, holdUntilMs, noticeId, btnId, idleBtnHtml) {
+  if (_kpHoldTimers[key]) {
+    clearInterval(_kpHoldTimers[key]);
+    delete _kpHoldTimers[key];
+  }
+  const tick = () => {
+    const remSec = Math.ceil((holdUntilMs - Date.now()) / 1000);
+    const notice = noticeId ? document.getElementById(noticeId) : null;
+    const btn = btnId ? document.getElementById(btnId) : null;
+    if (remSec <= 0) {
+      clearInterval(_kpHoldTimers[key]);
+      delete _kpHoldTimers[key];
+      try { localStorage.removeItem(`kp_pw_hold_${key}`); } catch {}
+      if (notice) { notice.classList.add('hidden'); notice.innerHTML = ''; }
+      if (btn) { btn.disabled = false; if (idleBtnHtml) btn.innerHTML = idleBtnHtml; }
+      return;
+    }
+    const label = kpFormatHoldTimer(remSec);
+    if (notice) {
+      notice.classList.remove('hidden');
+      notice.innerHTML = `<i class="fa-solid fa-clock"></i> <span>Too many wrong password attempts. Please wait <strong>${label}</strong> before trying again.</span>`;
+    }
+    if (btn) {
+      btn.disabled = true;
+      btn.innerHTML = `<i class="fa-solid fa-lock"></i> Try again in ${label}`;
+    }
+  };
+  tick();
+  _kpHoldTimers[key] = setInterval(tick, 1000);
+}
+
+async function kpSecurePasswordLogin(portal, email, password, noticeId, btnId, idleBtnHtml) {
+  const normEmail = String(email || '').trim().toLowerCase();
+  const holdKey = `${portal}_${normEmail}`;
+  const existingHold = kpGetLocalHoldUntil(holdKey);
+  if (existingHold > Date.now()) {
+    kpStartHoldCountdown(holdKey, existingHold, noticeId, btnId, idleBtnHtml);
+    const rem = Math.ceil((existingHold - Date.now()) / 1000);
+    const err = new Error(`Too many wrong password attempts. Please wait ${kpFormatHoldTimer(rem)} before trying again.`);
+    err.locked = true;
+    throw err;
+  }
+
+  try {
+    const res = await callKhanteApi({
+      action: 'secure_password_login',
+      portal,
+      email: normEmail,
+      password
+    });
+    if (res?.session?.access_token && res?.session?.refresh_token) {
+      const { error: setErr } = await sb.auth.setSession({
+        access_token: res.session.access_token,
+        refresh_token: res.session.refresh_token
+      });
+      if (setErr) throw setErr;
+    }
+    kpSetLocalHoldUntil(holdKey, 0);
+    const notice = noticeId ? document.getElementById(noticeId) : null;
+    if (notice) { notice.classList.add('hidden'); notice.innerHTML = ''; }
+    return res;
+  } catch (err) {
+    if (err?.data?.locked_until) {
+      const ms = kpSetLocalHoldUntil(holdKey, err.data.locked_until);
+      if (ms > Date.now()) {
+        kpStartHoldCountdown(holdKey, ms, noticeId, btnId, idleBtnHtml);
+      }
+      err.locked = true;
+    } else if (err?.data?.attempts_left !== undefined && noticeId) {
+      const notice = document.getElementById(noticeId);
+      if (notice) {
+        const left = Number(err.data.attempts_left);
+        notice.classList.remove('hidden');
+        notice.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> <span>Incorrect password. <strong>${left}</strong> attempt${left === 1 ? '' : 's'} remaining before a 12-minute hold.</span>`;
+      }
+    }
+    throw err;
+  }
+}
+
+async function kpGenerateOrderCode() {
+  try {
+    const res = await callKhanteApi({ action: 'generate_order_code' });
+    if (res?.order_code) return res.order_code;
+  } catch {}
+  return `KP-${Math.floor(100000 + Math.random() * 900000)}`;
 }
 
 /* ==========================================================================
@@ -747,11 +891,17 @@ function kpEnsureResetModal() {
         </div>
         <div class="form-group">
           <label class="form-label">New Password <span class="req">*</span></label>
-          <input type="password" id="kpResetNew1" class="form-input" placeholder="Minimum 6 characters" minlength="6" autocomplete="new-password" required />
+          <div class="pw-input-wrap">
+            <input type="password" id="kpResetNew1" class="form-input" placeholder="Minimum 6 characters" minlength="6" autocomplete="new-password" required />
+            <button type="button" class="pw-eye-btn" onmousedown="event.preventDefault()" onclick="kpTogglePasswordVisibility('kpResetNew1', this)" title="Show password" aria-label="Show password" aria-pressed="false">${KP_EYE_SHOW_SVG}</button>
+          </div>
         </div>
         <div class="form-group">
           <label class="form-label">Confirm New Password <span class="req">*</span></label>
-          <input type="password" id="kpResetNew2" class="form-input" placeholder="Re-enter new password" minlength="6" autocomplete="new-password" required />
+          <div class="pw-input-wrap">
+            <input type="password" id="kpResetNew2" class="form-input" placeholder="Re-enter new password" minlength="6" autocomplete="new-password" required />
+            <button type="button" class="pw-eye-btn" onmousedown="event.preventDefault()" onclick="kpTogglePasswordVisibility('kpResetNew2', this)" title="Show password" aria-label="Show password" aria-pressed="false">${KP_EYE_SHOW_SVG}</button>
+          </div>
         </div>
         <button type="submit" id="kpResetVerifyBtn" class="btn btn-primary btn-block">
           <i class="fa-solid fa-check"></i> Change Password

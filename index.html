@@ -409,7 +409,7 @@
         <form class="track-form" onsubmit="event.preventDefault(); searchOrderToTrack();">
           <div class="track-field">
             <label class="form-label" for="trackSearchInput">Order ID <span class="req">*</span></label>
-            <input type="text" id="trackSearchInput" class="form-input" placeholder="e.g. KP-4821" autocapitalize="characters" autocomplete="off" />
+            <input type="text" id="trackSearchInput" class="form-input" placeholder="e.g. KP-482193" autocapitalize="characters" autocomplete="off" />
           </div>
           <div class="track-field" id="trackPhoneWrap">
             <label class="form-label" for="trackPhoneInput">
@@ -769,8 +769,12 @@
         </div>
         <div class="form-group">
           <label class="form-label">Password <span class="req">*</span></label>
-          <input type="password" id="authPasswordInput" class="form-input" placeholder="Minimum 6 characters" minlength="6" required />
+          <div class="pw-input-wrap">
+            <input type="password" id="authPasswordInput" class="form-input" placeholder="Minimum 6 characters" minlength="6" required />
+            <button type="button" class="pw-eye-btn" onmousedown="event.preventDefault()" onclick="kpTogglePasswordVisibility('authPasswordInput', this)" title="Show password" aria-label="Show password" aria-pressed="false"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></button>
+          </div>
         </div>
+        <div id="authHoldNotice" class="auth-hold-notice hidden" role="alert"></div>
         <button type="submit" id="authPassSubmitBtn" class="btn btn-primary btn-block">
           <i class="fa-solid fa-right-to-bracket"></i> Sign In
         </button>

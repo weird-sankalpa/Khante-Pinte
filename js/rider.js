@@ -91,17 +91,21 @@ async function riderPasswordSignIn(e) {
   const password = document.getElementById('riderPassWord').value;
   if (!isValidRealEmail(email) || !password) return showToast('Enter your rider email and password.', 'error');
 
+  const idleHtml = '<i class="fa-solid fa-right-to-bracket"></i> Sign In';
   const btn = document.getElementById('riderPassSubmitBtn');
   btn.disabled = true;
   btn.innerHTML = '<span class="spinner-inline"></span> Signing In...';
+  let isLockedHold = false;
   try {
-    const { error } = await sb.auth.signInWithPassword({ email, password });
-    if (error) throw error;
+    await kpSecurePasswordLogin('rider', email, password, 'riderHoldNotice', 'riderPassSubmitBtn', idleHtml);
     showToast('Signed in to Rider App.', 'success');
   } catch (err) {
-    showToast(err.message || 'Invalid email or password.', 'error');
-    btn.disabled = false;
-    btn.innerHTML = '<i class="fa-solid fa-right-to-bracket"></i> Sign In';
+    isLockedHold = Boolean(err?.locked);
+    showToast(err.message || 'Invalid email or password.', 'error', isLockedHold ? 'Login On Hold (12 Min)' : 'Sign In Failed');
+    if (!isLockedHold) {
+      btn.disabled = false;
+      btn.innerHTML = idleHtml;
+    }
   }
 }
 
@@ -180,8 +184,12 @@ function renderRiderPortal() {
             </div>
             <div class="form-group">
               <label class="form-label">Password <span class="req">*</span></label>
-              <input type="password" id="riderPassWord" class="form-input" placeholder="Enter password" required />
+              <div class="pw-input-wrap">
+                <input type="password" id="riderPassWord" class="form-input" placeholder="Enter password" required />
+                <button type="button" class="pw-eye-btn" onmousedown="event.preventDefault()" onclick="kpTogglePasswordVisibility('riderPassWord', this)" title="Show password" aria-label="Show password" aria-pressed="false">${KP_EYE_SHOW_SVG}</button>
+              </div>
             </div>
+            <div id="riderHoldNotice" class="auth-hold-notice hidden" role="alert"></div>
             <button type="submit" id="riderPassSubmitBtn" class="btn btn-primary btn-block">
               <i class="fa-solid fa-right-to-bracket"></i> Sign In
             </button>
@@ -587,7 +595,7 @@ async function submitRiderSelfOrder(e) {
   });
   const subtotal = items.reduce((s, i) => s + i.price * i.qty, 0);
   const payMethod = document.getElementById('riderSelfPay').value;
-  const orderCode = `KP-${Math.floor(1000 + Math.random() * 9000)}`;
+  const orderCode = await kpGenerateOrderCode();
 
   const { error } = await sb.from('orders').insert({
     order_code: orderCode,

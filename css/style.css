@@ -4935,20 +4935,32 @@ a.contact-row:active, button.contact-row:active { transform: scale(0.99); }
   font-size: 0.96rem;
 }
 
+.header-profile-btn.has-avatar {
+  padding: 0;
+  background-color: var(--surface);
+  border: 2px solid var(--crimson);
+}
+
 .header-profile-btn .header-avatar-img {
   width: 100%;
   height: 100%;
   border-radius: 50%;
   object-fit: cover;
+  object-position: center;
+  display: block;
   border: 0;
+}
+
+.header-profile-btn .header-avatar-img.hidden {
+  display: none !important;
 }
 
 .header-verified-tick {
   position: absolute;
-  right: -3px;
-  bottom: -3px;
-  width: 16px;
-  height: 16px;
+  right: -2px;
+  bottom: -2px;
+  width: 15px;
+  height: 15px;
   border-radius: 50%;
   background-color: #16a34a;
   color: #ffffff;
@@ -4956,10 +4968,10 @@ a.contact-row:active, button.contact-row:active { transform: scale(0.99); }
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 0.56rem;
+  font-size: 0.52rem;
   line-height: 1;
   pointer-events: none;
-  z-index: 2;
+  z-index: 3;
 }
 
 html[data-theme="dark"] .header-profile-btn {
@@ -6968,4 +6980,90 @@ main.container,
 
 .map-style-toggle-btn:active {
   transform: scale(0.94);
+}
+
+/* ==========================================================================
+   SHOW / HIDE PASSWORD EYE ICON & 12-MINUTE LOCKOUT NOTICE
+   ========================================================================== */
+.pw-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+.pw-input-wrap .form-input {
+  width: 100%;
+  padding-right: 42px;
+}
+
+.pw-input-wrap .form-input::-ms-reveal,
+.pw-input-wrap .form-input::-ms-clear {
+  display: none;
+}
+
+.pw-eye-btn {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  opacity: 0.78;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: color 0.14s ease, opacity 0.14s ease, transform 0.12s ease;
+}
+
+.pw-eye-btn svg {
+  display: block;
+  width: 18px;
+  height: 18px;
+  pointer-events: none;
+}
+
+.pw-eye-btn:hover {
+  opacity: 1;
+  color: var(--cream);
+}
+
+.pw-eye-btn.is-visible {
+  opacity: 1;
+  color: var(--crimson);
+}
+
+.pw-eye-btn:active {
+  transform: translateY(-50%) scale(0.92);
+}
+
+.auth-hold-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  background-color: var(--closed-bg);
+  border: 1px solid rgba(220, 38, 38, 0.28);
+  color: var(--closed);
+  font-size: 0.78rem;
+  line-height: 1.4;
+}
+
+.auth-hold-notice.hidden {
+  display: none !important;
+}
+
+.auth-hold-notice i {
+  margin-top: 2px;
+  flex-shrink: 0;
 }

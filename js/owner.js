@@ -305,17 +305,21 @@ async function ownerPasswordSignIn(e) {
   const password = document.getElementById('ownerPassWord').value;
   if (!isValidRealEmail(email) || !password) return showToast('Enter your Owner email and password.', 'error');
 
+  const idleHtml = '<i class="fa-solid fa-right-to-bracket"></i> Sign In';
   const btn = document.getElementById('ownerPassSubmitBtn');
   btn.disabled = true;
   btn.innerHTML = '<span class="spinner-inline"></span> Signing In...';
+  let isLockedHold = false;
   try {
-    const { error } = await sb.auth.signInWithPassword({ email, password });
-    if (error) throw error;
+    await kpSecurePasswordLogin('owner', email, password, 'ownerHoldNotice', 'ownerPassSubmitBtn', idleHtml);
     showToast('Signed in to Owner Dashboard.', 'success');
   } catch (err) {
-    showToast(err.message || 'Invalid email or password.', 'error');
-    btn.disabled = false;
-    btn.innerHTML = '<i class="fa-solid fa-right-to-bracket"></i> Sign In';
+    isLockedHold = Boolean(err?.locked);
+    showToast(err.message || 'Invalid email or password.', 'error', isLockedHold ? 'Login On Hold (12 Min)' : 'Sign In Failed');
+    if (!isLockedHold) {
+      btn.disabled = false;
+      btn.innerHTML = idleHtml;
+    }
   }
 }
 
@@ -521,8 +525,12 @@ function renderOwnerPortal() {
             </div>
             <div class="form-group">
               <label class="form-label">Password <span class="req">*</span></label>
-              <input type="password" id="ownerPassWord" class="form-input" placeholder="Enter password" required />
+              <div class="pw-input-wrap">
+                <input type="password" id="ownerPassWord" class="form-input" placeholder="Enter password" required />
+                <button type="button" class="pw-eye-btn" onmousedown="event.preventDefault()" onclick="kpTogglePasswordVisibility('ownerPassWord', this)" title="Show password" aria-label="Show password" aria-pressed="false">${KP_EYE_SHOW_SVG}</button>
+              </div>
             </div>
+            <div id="ownerHoldNotice" class="auth-hold-notice hidden" role="alert"></div>
             <button type="submit" id="ownerPassSubmitBtn" class="btn btn-primary btn-block">
               <i class="fa-solid fa-right-to-bracket"></i> Sign In
             </button>
@@ -1277,7 +1285,10 @@ function renderOwnerTabBody() {
             <div class="form-grid two-col">
               <div class="form-group">
                 <label class="form-label">Login Password <span class="req">*</span></label>
-                <input type="password" id="newRiderPassword" class="form-input" placeholder="Min 6 chars" minlength="6" required />
+                <div class="pw-input-wrap">
+                  <input type="password" id="newRiderPassword" class="form-input" placeholder="Min 6 chars" minlength="6" required />
+                  <button type="button" class="pw-eye-btn" onmousedown="event.preventDefault()" onclick="kpTogglePasswordVisibility('newRiderPassword', this)" title="Show password" aria-label="Show password" aria-pressed="false">${KP_EYE_SHOW_SVG}</button>
+                </div>
               </div>
               <div class="form-group">
                 <label class="form-label">Vehicle &amp; Plate <span class="req">*</span></label>
@@ -1979,9 +1990,9 @@ function renderOwnerTabBody() {
                 <select id="gwEnv_${prov}" class="form-select"><option value="sandbox" ${gw.environment !== 'live' ? 'selected' : ''}>Sandbox (Test)</option><option value="live" ${gw.environment === 'live' ? 'selected' : ''}>Live (Production)</option></select>
                 <input type="text" id="gwMerchant_${prov}" class="form-input" value="${escapeHtml(gw.merchant_id || '')}" placeholder="${m.merchantPh}" />
                 <input type="text" id="gwPublic_${prov}" class="form-input" value="${escapeHtml(gw.public_key || '')}" placeholder="${m.publicPh}" />
-                <div style="display:flex; gap:6px;">
+                <div class="pw-input-wrap">
                   <input type="password" id="gwSecret_${prov}" class="form-input" autocomplete="new-password" placeholder="${gw.has_secret_key ? 'Saved: ' + gw.secret_key_masked : m.secretLabel}" />
-                  <button type="button" class="btn btn-ghost btn-sm" onclick="toggleSecretVisibility('gwSecret_${prov}', this)"><i class="fa-regular fa-eye"></i></button>
+                  <button type="button" class="pw-eye-btn" onmousedown="event.preventDefault()" onclick="kpTogglePasswordVisibility('gwSecret_${prov}', this)" title="Show secret" aria-label="Show secret" aria-pressed="false">${KP_EYE_SHOW_SVG}</button>
                 </div>
 
                 <!-- Merchant QR Upload -->
@@ -2797,7 +2808,7 @@ async function submitOwnerSelfOrder(e) {
   const subtotal = items.reduce((s, i) => s + i.price * i.qty, 0);
   const payMethod = document.getElementById('ownerSelfPay').value;
   const riderId = document.getElementById('ownerSelfRider').value || null;
-  const orderCode = `KP-${Math.floor(1000 + Math.random() * 9000)}`;
+  const orderCode = await kpGenerateOrderCode();
 
   const { error } = await sb.from('orders').insert({
     order_code: orderCode,
@@ -2828,11 +2839,7 @@ async function submitOwnerSelfOrder(e) {
 }
 
 function toggleSecretVisibility(inputId, btn) {
-  const inp = document.getElementById(inputId);
-  if (!inp) return;
-  const isPass = inp.type === 'password';
-  inp.type = isPass ? 'text' : 'password';
-  btn.innerHTML = isPass ? '<i class="fa-regular fa-eye-slash"></i>' : '<i class="fa-regular fa-eye"></i>';
+  kpTogglePasswordVisibility(inputId, btn);
 }
 
 async function ownerSaveGateway(e, provider) {

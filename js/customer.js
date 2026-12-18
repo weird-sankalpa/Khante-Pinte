@@ -439,17 +439,6 @@ function updateAuthUI() {
     // Hide Login/Sign Up button in middle hero card near Track Order once logged in!
     if (heroAuthBtn) heroAuthBtn.classList.add('hidden');
 
-    if (hImg) {
-      if (avatarUrl) {
-        hImg.src = avatarUrl;
-        hImg.classList.remove('hidden');
-        if (hIcon) hIcon.classList.add('hidden');
-      } else {
-        hImg.classList.add('hidden');
-        if (hIcon) hIcon.classList.remove('hidden');
-      }
-    }
-
     if (dIcon) dIcon.className = 'fa-solid fa-circle-user';
     if (dText) dText.textContent = first;
     if (hIcon) hIcon.className = 'fa-solid fa-user';
@@ -458,10 +447,24 @@ function updateAuthUI() {
     if (mLabel) mLabel.textContent = 'Account';
     if (fIcon) fIcon.className = 'fa-solid fa-circle-user';
     if (fText) fText.textContent = 'My Account';
+
+    if (hImg) {
+      if (avatarUrl) {
+        hImg.src = avatarUrl;
+        hImg.classList.remove('hidden');
+        if (hIcon) hIcon.classList.add('hidden');
+        if (hBtn) hBtn.classList.add('has-avatar');
+      } else {
+        hImg.removeAttribute('src');
+        hImg.classList.add('hidden');
+        if (hIcon) hIcon.classList.remove('hidden');
+        if (hBtn) hBtn.classList.remove('has-avatar');
+      }
+    }
   } else {
     if (v2Hello) v2Hello.textContent = 'Hello, Guest!';
     if (hBtn) {
-      hBtn.classList.remove('is-logged-in');
+      hBtn.classList.remove('is-logged-in', 'has-avatar');
       hBtn.title = 'Login / Sign Up';
     }
     if (hTick) hTick.classList.add('hidden');
@@ -667,6 +670,11 @@ async function submitEmailPasswordAuth(e) {
     ? '<span class="spinner-inline"></span> Creating Account...'
     : '<span class="spinner-inline"></span> Signing In...';
 
+  const idleBtnHtml = authTabMode === 'signup'
+    ? '<i class="fa-solid fa-user-plus"></i> Create Account'
+    : '<i class="fa-solid fa-right-to-bracket"></i> Sign In';
+
+  let isLockedHold = false;
   try {
     if (authTabMode === 'signup') {
       await callKhanteApi({
@@ -676,10 +684,11 @@ async function submitEmailPasswordAuth(e) {
         phone,
         password
       });
+      const { error } = await sb.auth.signInWithPassword({ email, password });
+      if (error) throw error;
+    } else {
+      await kpSecurePasswordLogin('customer', email, password, 'authHoldNotice', 'authPassSubmitBtn', idleBtnHtml);
     }
-
-    const { error } = await sb.auth.signInWithPassword({ email, password });
-    if (error) throw error;
 
     closeModal('authModal');
     showToast(
@@ -689,10 +698,13 @@ async function submitEmailPasswordAuth(e) {
     );
     if (authFromCheckout && cart.length > 0) openCartModal();
   } catch (err) {
-    showToast(err.message || 'Authentication failed.', 'error', 'Sign In Failed');
+    isLockedHold = Boolean(err?.locked);
+    showToast(err.message || 'Authentication failed.', 'error', isLockedHold ? 'Login On Hold (12 Min)' : 'Sign In Failed');
   } finally {
-    btn.disabled = false;
-    setAuthTabMode(authTabMode);
+    if (!isLockedHold) {
+      btn.disabled = false;
+      setAuthTabMode(authTabMode);
+    }
   }
 }
 
@@ -1637,13 +1649,19 @@ function autoDetectGpsCheckout(forceRefresh = false) {
   if (!isGpsSecureOrigin()) {
     if (fab) fab.classList.remove('locating');
     setCheckoutGpsPill('manual', 'Open over HTTPS for GPS — or tap map');
-    if (forceRefresh) showToast('Phone GPS requires an HTTPS link. Tap the map or search your area above.', 'info');
+    const readout = document.getElementById('coCoordReadout');
+    if (readout && forceRefresh) {
+      readout.innerHTML = `<i class="fa-solid fa-location-dot" style="color:var(--crimson);"></i> Phone GPS requires HTTPS — tap the map or search your area above.`;
+    }
     return;
   }
   if (!navigator.geolocation) {
     if (fab) fab.classList.remove('locating');
     setCheckoutGpsPill('manual', 'Tap map or search area above');
-    if (forceRefresh) showToast('GPS is not supported by this browser. Search your area or tap the map.', 'info');
+    const readout = document.getElementById('coCoordReadout');
+    if (readout && forceRefresh) {
+      readout.innerHTML = `<i class="fa-solid fa-location-dot" style="color:var(--crimson);"></i> GPS is not supported on this browser — tap the map or search your area above.`;
+    }
     return;
   }
 
@@ -1659,7 +1677,6 @@ function autoDetectGpsCheckout(forceRefresh = false) {
     if (isFinal) {
       stopGpsWatch();
       if (fab) fab.classList.remove('locating');
-      if (forceRefresh) showToast('Exact GPS location detected!', 'success');
     }
   };
 
@@ -1673,14 +1690,6 @@ function autoDetectGpsCheckout(forceRefresh = false) {
       readout.innerHTML = isIOS
         ? `<i class="fa-solid fa-triangle-exclamation" style="color:var(--crimson);"></i> <strong>Phone GPS is blocked in Safari.</strong> To enable exact GPS: tap the <strong>address bar icon → Website Settings → Location → Allow</strong> (and iPhone <em>Settings → Privacy → Location Services → Safari Websites → While Using + Precise Location ON</em>), or search your area / tap the map.`
         : `<i class="fa-solid fa-triangle-exclamation" style="color:var(--crimson);"></i> <strong>Phone GPS is blocked in browser.</strong> Tap the <strong>lock/tune icon</strong> in the address bar → <strong>Permissions → Location → Allow</strong>, or search your area / tap the map.`;
-    }
-    if (forceRefresh) {
-      showToast(
-        isIOS
-          ? 'Safari blocked GPS. Tap address bar icon → Website Settings → Location → Allow.'
-          : 'Browser blocked GPS. Tap address bar icon → Permissions → Location → Allow.',
-        'error'
-      );
     }
   };
 
@@ -1730,7 +1739,10 @@ function autoDetectGpsCheckout(forceRefresh = false) {
             stopGpsWatch();
             if (fab) fab.classList.remove('locating');
             setCheckoutGpsPill('manual', 'Weak GPS signal — tap map or search area');
-            if (forceRefresh) showToast('Weak GPS signal indoors. Tap your location on the map or search above.', 'info');
+            const readout = document.getElementById('coCoordReadout');
+            if (readout && forceRefresh) {
+              readout.innerHTML = `<i class="fa-solid fa-location-dot" style="color:var(--crimson);"></i> Weak GPS signal indoors — tap your location on the map or search above.`;
+            }
           }
         },
         { enableHighAccuracy: false, maximumAge: 60000, timeout: 10000 }
@@ -2473,8 +2485,7 @@ function toggleTrackLocationEditor() {
 }
 
 function useGpsForTrackUpdate() {
-  if (!isGpsSecureOrigin()) return showToast('Auto-GPS requires HTTPS. Drag the map pin to set your location.', 'info');
-  if (!navigator.geolocation) return showToast('GPS unavailable on this browser.', 'error');
+  if (!isGpsSecureOrigin() || !navigator.geolocation) return;
   navigator.geolocation.getCurrentPosition(
     async (pos) => {
       trackEditLat = Number(pos.coords.latitude.toFixed(6));
@@ -2484,9 +2495,8 @@ function useGpsForTrackUpdate() {
         trackEditMarker.setLatLng([trackEditLat, trackEditLng]);
       }
       document.getElementById('teAddress').value = await reverseGeocodeNepal(trackEditLat, trackEditLng);
-      showToast('GPS coordinates captured!', 'success');
     },
-    () => showToast('Could not read GPS location.', 'error'),
+    () => {},
     { enableHighAccuracy: true, timeout: 10000 }
   );
 }
@@ -2576,26 +2586,34 @@ async function handleCustomerAvatarUpload(input) {
       const sx = Math.floor((img.width - minSide) / 2);
       const sy = Math.floor((img.height - minSide) / 2);
       ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
 
       saveUserPrefsLocal({ avatar_url: dataUrl, avatar_removed: false });
-      await sb.from('profiles').update({ avatar_url: dataUrl, updated_at: new Date().toISOString() }).eq('id', currentUser.id).then(() => {});
-      await sb.auth.updateUser({ data: { avatar_url: dataUrl } }).catch(() => {});
+      currentProfile = { ...(currentProfile || {}), avatar_url: dataUrl };
       updateAuthUI();
       renderAccountView();
+
+      const { error } = await sb
+        .from('profiles')
+        .update({ avatar_url: dataUrl, updated_at: new Date().toISOString() })
+        .eq('id', currentUser.id);
+      if (error) {
+        console.warn('Could not save photo to server:', error.message);
+      }
     };
     img.src = reader.result;
   };
   reader.readAsDataURL(file);
+  if (input) input.value = '';
 }
 
 async function removeCustomerAvatar() {
   if (!currentUser) return;
   saveUserPrefsLocal({ avatar_url: '', avatar_removed: true });
-  await sb.from('profiles').update({ avatar_url: '', updated_at: new Date().toISOString() }).eq('id', currentUser.id).then(() => {});
-  await sb.auth.updateUser({ data: { avatar_url: '' } }).catch(() => {});
+  currentProfile = { ...(currentProfile || {}), avatar_url: '' };
   updateAuthUI();
   renderAccountView();
+  await sb.from('profiles').update({ avatar_url: '', updated_at: new Date().toISOString() }).eq('id', currentUser.id).then(() => {});
 }
 
 async function submitCustomerProfileEdit(e) {
@@ -2605,37 +2623,54 @@ async function submitCustomerProfileEdit(e) {
   const phoneRaw = document.getElementById('epPhone').value.trim();
   const newEmail = document.getElementById('epEmail').value.trim().toLowerCase();
 
-  if (!fullName) return showToast('Enter your full name.', 'error');
+  if (!fullName || fullName.length < 2) return showToast('Enter your full name.', 'error');
   if (!isValidRealEmail(newEmail)) return showToast('Enter a valid email address.', 'error');
-  const normPhone = phoneRaw ? (normalizeNepalPhoneClient(phoneRaw) || phoneRaw) : null;
+  let normPhone = '';
+  if (phoneRaw) {
+    normPhone = normalizeNepalPhoneClient(phoneRaw);
+    if (!normPhone) return showToast('Enter a valid 10-digit Nepal phone number (e.g. 98XXXXXXXX).', 'error');
+  }
 
   const btn = document.getElementById('epSaveBtn');
   if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner-inline"></span> Saving...'; }
 
   try {
-    const emailChanged = newEmail !== (currentUser.email || '').toLowerCase();
-    const authUpdate = { data: { full_name: fullName, phone: normPhone || '' } };
-    if (emailChanged) authUpdate.email = newEmail;
-
-    const { error: authErr } = await sb.auth.updateUser(authUpdate);
-    if (authErr) throw authErr;
-
-    const { error: profErr } = await sb.from('profiles').upsert({
-      id: currentUser.id,
+    const res = await callKhanteApi({
+      action: 'update_customer_profile',
       full_name: fullName,
       phone: normPhone,
-      email: newEmail,
-      updated_at: new Date().toISOString()
+      email: newEmail
     });
-    if (profErr) throw profErr;
 
-    currentProfile = { ...(currentProfile || {}), full_name: fullName, phone: normPhone, email: newEmail };
+    if (res?.profile) {
+      currentProfile = res.profile;
+    } else {
+      currentProfile = { ...(currentProfile || {}), full_name: fullName, phone: normPhone || null, email: newEmail };
+    }
+    if (res?.email) {
+      currentUser = { ...currentUser, email: res.email };
+    }
+
+    // Refresh auth session so updated email/metadata stays synced immediately
+    const { data: refreshed } = await sb.auth.refreshSession().catch(() => ({ data: null }));
+    if (refreshed?.session?.user) {
+      currentUser = refreshed.session.user;
+    }
+
     updateAuthUI();
     renderAccountView();
+    showToast(
+      res?.email_changed
+        ? `Profile & email (${newEmail}) updated successfully!`
+        : 'Profile details updated successfully!',
+      'success',
+      'Profile Updated'
+    );
   } catch (err) {
     showToast(err.message || 'Could not update profile.', 'error');
   } finally {
-    if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fa-solid fa-check"></i> Save Changes'; }
+    const b = document.getElementById('epSaveBtn');
+    if (b) { b.disabled = false; b.innerHTML = '<i class="fa-solid fa-check"></i> Save Changes'; }
   }
 }
 
@@ -2650,24 +2685,53 @@ async function submitCustomerPasswordChange(e) {
   if (p1 !== p2) return showToast('New password and confirm password do not match.', 'error');
   if (p1 === oldPass) return showToast('New password must be different from your current password.', 'error');
 
+  const idleHtml = '<i class="fa-solid fa-key"></i> Update Password';
+  const holdKey = `pwchange_${(currentUser.email || '').toLowerCase()}`;
+  const existingHold = kpGetLocalHoldUntil(holdKey);
+  if (existingHold > Date.now()) {
+    kpStartHoldCountdown(holdKey, existingHold, 'cpHoldNotice', 'cpSaveBtn', idleHtml);
+    return showToast('Too many wrong current password attempts. Please wait for the 12-minute hold to finish.', 'error', 'On Hold');
+  }
+
   const btn = document.getElementById('cpSaveBtn');
   if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner-inline"></span> Updating...'; }
+  let isLockedHold = false;
   try {
-    // Step 1: verify the current (old) password
-    const { error: oldErr } = await sb.auth.signInWithPassword({ email: currentUser.email, password: oldPass });
-    if (oldErr) throw new Error('Current password is incorrect. If you forgot it, use "Forgot password?" below.');
+    const res = await callKhanteApi({
+      action: 'change_customer_password',
+      current_password: oldPass,
+      new_password: p1
+    });
 
-    // Step 2: set the new password
-    const { error } = await sb.auth.updateUser({ password: p1 });
-    if (error) throw error;
+    if (res?.session?.access_token && res?.session?.refresh_token) {
+      await sb.auth.setSession({
+        access_token: res.session.access_token,
+        refresh_token: res.session.refresh_token
+      }).catch(() => {});
+    }
 
+    kpSetLocalHoldUntil(holdKey, 0);
+    const notice = document.getElementById('cpHoldNotice');
+    if (notice) { notice.classList.add('hidden'); notice.innerHTML = ''; }
     ['cpOldPass', 'cpNewPass', 'cpConfirmPass'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
-    showToast('Your account password has been updated.', 'success', 'Password Changed');
+    showToast('Your account password has been changed successfully.', 'success', 'Password Changed');
   } catch (err) {
-    showToast(err.message || 'Could not change password.', 'error', 'Password Error');
+    if (err?.data?.locked_until) {
+      isLockedHold = true;
+      const ms = kpSetLocalHoldUntil(holdKey, err.data.locked_until);
+      if (ms > Date.now()) kpStartHoldCountdown(holdKey, ms, 'cpHoldNotice', 'cpSaveBtn', idleHtml);
+    } else if (err?.data?.attempts_left !== undefined) {
+      const notice = document.getElementById('cpHoldNotice');
+      if (notice) {
+        const left = Number(err.data.attempts_left);
+        notice.classList.remove('hidden');
+        notice.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> <span>Current password is incorrect. <strong>${left}</strong> attempt${left === 1 ? '' : 's'} remaining before a 12-minute hold.</span>`;
+      }
+    }
+    showToast(err.message || 'Could not change password.', 'error', isLockedHold ? 'On Hold (12 Min)' : 'Password Error');
   } finally {
     const b = document.getElementById('cpSaveBtn');
-    if (b) { b.disabled = false; b.innerHTML = '<i class="fa-solid fa-key"></i> Update Password'; }
+    if (b && !isLockedHold) { b.disabled = false; b.innerHTML = idleHtml; }
   }
 }
 
@@ -2675,8 +2739,7 @@ let tempAddrLat = null;
 let tempAddrLng = null;
 
 function captureGpsForNewSavedAddress() {
-  if (!isGpsSecureOrigin()) return showToast('GPS requires an HTTPS link.', 'info');
-  if (!navigator.geolocation) return showToast('GPS unavailable on this browser.', 'error');
+  if (!isGpsSecureOrigin() || !navigator.geolocation) return;
   navigator.geolocation.getCurrentPosition(
     async (pos) => {
       tempAddrLat = Number(pos.coords.latitude.toFixed(6));
@@ -2684,9 +2747,8 @@ function captureGpsForNewSavedAddress() {
       const resolved = await reverseGeocodeNepal(tempAddrLat, tempAddrLng);
       const addrIn = document.getElementById('naAddress');
       if (addrIn) addrIn.value = resolved;
-      showToast('GPS location captured!', 'success');
     },
-    () => showToast('Allow Location access or type your street address.', 'info'),
+    () => {},
     { enableHighAccuracy: true, timeout: 10000 }
   );
 }
@@ -3011,16 +3073,26 @@ function renderAccountView() {
           <form onsubmit="submitCustomerPasswordChange(event)" class="form-grid" style="max-width:440px;">
             <div class="form-group">
               <label class="form-label">Current Password <span class="req">*</span></label>
-              <input type="password" id="cpOldPass" class="form-input" placeholder="Enter your current password" autocomplete="current-password" required />
+              <div class="pw-input-wrap">
+                <input type="password" id="cpOldPass" class="form-input" placeholder="Enter your current password" autocomplete="current-password" required />
+                <button type="button" class="pw-eye-btn" onmousedown="event.preventDefault()" onclick="kpTogglePasswordVisibility('cpOldPass', this)" title="Show password" aria-label="Show password" aria-pressed="false">${KP_EYE_SHOW_SVG}</button>
+              </div>
             </div>
             <div class="form-group">
               <label class="form-label">New Password <span class="req">*</span></label>
-              <input type="password" id="cpNewPass" class="form-input" placeholder="Minimum 6 characters" minlength="6" required />
+              <div class="pw-input-wrap">
+                <input type="password" id="cpNewPass" class="form-input" placeholder="Minimum 6 characters" minlength="6" autocomplete="new-password" required />
+                <button type="button" class="pw-eye-btn" onmousedown="event.preventDefault()" onclick="kpTogglePasswordVisibility('cpNewPass', this)" title="Show password" aria-label="Show password" aria-pressed="false">${KP_EYE_SHOW_SVG}</button>
+              </div>
             </div>
             <div class="form-group">
               <label class="form-label">Confirm New Password <span class="req">*</span></label>
-              <input type="password" id="cpConfirmPass" class="form-input" placeholder="Re-enter new password" minlength="6" required />
+              <div class="pw-input-wrap">
+                <input type="password" id="cpConfirmPass" class="form-input" placeholder="Re-enter new password" minlength="6" autocomplete="new-password" required />
+                <button type="button" class="pw-eye-btn" onmousedown="event.preventDefault()" onclick="kpTogglePasswordVisibility('cpConfirmPass', this)" title="Show password" aria-label="Show password" aria-pressed="false">${KP_EYE_SHOW_SVG}</button>
+              </div>
             </div>
+            <div id="cpHoldNotice" class="auth-hold-notice hidden" role="alert"></div>
             <button type="submit" id="cpSaveBtn" class="btn btn-primary"><i class="fa-solid fa-key"></i> Update Password</button>
             <button type="button" class="toggle-link" onclick="openForgotPasswordModal(currentUser?.email || '')"><i class="fa-solid fa-circle-question"></i> Forgot password?</button>
           </form>
