@@ -125,7 +125,7 @@ async function callKhanteApi(payload) {
 }
 
 /* ==========================================================================
-   SHOW / HIDE PASSWORD EYE ICON & 5-ATTEMPT / 12-MIN HOLD HELPERS
+   SHOW / HIDE PASSWORD EYE ICON & 5-ATTEMPT / 2-MIN HOLD HELPERS
    ========================================================================== */
 const KP_EYE_SHOW_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
 const KP_EYE_HIDE_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.4 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3.6 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>';
@@ -147,6 +147,26 @@ function kpTogglePasswordVisibility(inputId, btn) {
 }
 
 const _kpHoldTimers = {};
+const _kpHoldState = {};
+const KP_HOLD_PREFIX = 'kp_pw_hold_v2_';
+
+function kpGetDeviceId() {
+  const key = 'kp_device_id_v1';
+  try {
+    let id = localStorage.getItem(key);
+    if (!id || id.length < 8) {
+      const arr = new Uint32Array(4);
+      if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(arr);
+      else for (let i = 0; i < 4; i++) arr[i] = Math.floor(Math.random() * 0xffffffff);
+      id = 'dev_' + Array.from(arr).map(n => n.toString(36)).join('');
+      localStorage.setItem(key, id);
+    }
+    return id;
+  } catch {
+    return 'dev_fallback';
+  }
+}
+
 function kpFormatHoldTimer(sec) {
   const s = Math.max(0, Math.ceil(sec));
   const m = Math.floor(s / 60);
@@ -154,70 +174,164 @@ function kpFormatHoldTimer(sec) {
   return m > 0 ? `${m}m ${String(r).padStart(2, '0')}s` : `${r}s`;
 }
 
-function kpGetLocalHoldUntil(key) {
-  try {
-    const raw = localStorage.getItem(`kp_pw_hold_${key}`);
-    if (!raw) return 0;
-    const ms = Number(raw);
-    if (!Number.isFinite(ms) || ms <= Date.now()) {
-      localStorage.removeItem(`kp_pw_hold_${key}`);
-      return 0;
-    }
-    return ms;
-  } catch { return 0; }
+// Clock-skew-proof expiry calculation using server remaining_seconds first
+function kpComputeHoldMs(remainingSeconds, lockedUntilIso) {
+  const rem = Number(remainingSeconds);
+  if (Number.isFinite(rem) && rem > 0) {
+    return Date.now() + Math.ceil(rem) * 1000;
+  }
+  if (lockedUntilIso) {
+    const ms = typeof lockedUntilIso === 'number' ? lockedUntilIso : new Date(lockedUntilIso).getTime();
+    if (Number.isFinite(ms) && ms > Date.now()) return ms;
+  }
+  return 0;
 }
 
-function kpSetLocalHoldUntil(key, isoOrMs) {
-  const ms = typeof isoOrMs === 'number' ? isoOrMs : new Date(isoOrMs).getTime();
+function kpGetLocalHoldUntil(key) {
+  const fullKey = `${KP_HOLD_PREFIX}${key}`;
+  let ms = 0;
+  try { ms = Math.max(ms, Number(localStorage.getItem(fullKey) || 0)); } catch {}
+  try { ms = Math.max(ms, Number(sessionStorage.getItem(fullKey) || 0)); } catch {}
   if (!Number.isFinite(ms) || ms <= Date.now()) {
-    try { localStorage.removeItem(`kp_pw_hold_${key}`); } catch {}
+    try { localStorage.removeItem(fullKey); } catch {}
+    try { sessionStorage.removeItem(fullKey); } catch {}
     return 0;
   }
-  try { localStorage.setItem(`kp_pw_hold_${key}`, String(ms)); } catch {}
   return ms;
 }
 
-function kpStartHoldCountdown(key, holdUntilMs, noticeId, btnId, idleBtnHtml) {
-  if (_kpHoldTimers[key]) {
-    clearInterval(_kpHoldTimers[key]);
-    delete _kpHoldTimers[key];
+function kpSetLocalHoldUntil(key, holdUntilMs) {
+  const fullKey = `${KP_HOLD_PREFIX}${key}`;
+  const ms = Number(holdUntilMs);
+  if (!Number.isFinite(ms) || ms <= Date.now()) {
+    try { localStorage.removeItem(fullKey); } catch {}
+    try { sessionStorage.removeItem(fullKey); } catch {}
+    return 0;
   }
+  try { localStorage.setItem(fullKey, String(ms)); } catch {}
+  try { sessionStorage.setItem(fullKey, String(ms)); } catch {}
+  return ms;
+}
+
+function kpGetActivePortalHold(portal, email = '') {
+  const normEmail = String(email || '').trim().toLowerCase();
+  const pHold = kpGetLocalHoldUntil(`portal_${portal}`);
+  const eHold = normEmail ? kpGetLocalHoldUntil(`${portal}_${normEmail}`) : 0;
+  return Math.max(pHold, eHold);
+}
+
+function kpSetPortalHold(portal, email, holdUntilMs) {
+  const normEmail = String(email || '').trim().toLowerCase();
+  const ms = kpSetLocalHoldUntil(`portal_${portal}`, holdUntilMs);
+  if (normEmail) kpSetLocalHoldUntil(`${portal}_${normEmail}`, holdUntilMs);
+  return ms;
+}
+
+function kpClearPortalHold(portal, noticeId, btnId, idleBtnHtml) {
+  if (_kpHoldTimers[portal]) {
+    clearInterval(_kpHoldTimers[portal]);
+    delete _kpHoldTimers[portal];
+  }
+  delete _kpHoldState[portal];
+  const prefixes = [`${KP_HOLD_PREFIX}portal_${portal}`, `${KP_HOLD_PREFIX}${portal}_`];
+  [localStorage, sessionStorage].forEach((store) => {
+    try {
+      const toDel = [];
+      for (let i = 0; i < store.length; i++) {
+        const k = store.key(i);
+        if (k && prefixes.some(p => k === p || k.startsWith(p))) toDel.push(k);
+      }
+      toDel.forEach(k => store.removeItem(k));
+    } catch {}
+  });
+  const notice = noticeId ? document.getElementById(noticeId) : null;
+  if (notice) { notice.classList.add('hidden'); notice.classList.remove('is-locked'); notice.innerHTML = ''; }
+  const btn = btnId ? document.getElementById(btnId) : null;
+  if (btn) { btn.disabled = false; if (idleBtnHtml) btn.innerHTML = idleBtnHtml; }
+}
+
+function kpStartHoldCountdown(portal, holdUntilMs, noticeId, btnId, idleBtnHtml) {
+  if (_kpHoldTimers[portal]) {
+    clearInterval(_kpHoldTimers[portal]);
+    delete _kpHoldTimers[portal];
+  }
+  _kpHoldState[portal] = { holdUntilMs, noticeId, btnId, idleBtnHtml };
   const tick = () => {
     const remSec = Math.ceil((holdUntilMs - Date.now()) / 1000);
     const notice = noticeId ? document.getElementById(noticeId) : null;
     const btn = btnId ? document.getElementById(btnId) : null;
     if (remSec <= 0) {
-      clearInterval(_kpHoldTimers[key]);
-      delete _kpHoldTimers[key];
-      try { localStorage.removeItem(`kp_pw_hold_${key}`); } catch {}
-      if (notice) { notice.classList.add('hidden'); notice.innerHTML = ''; }
-      if (btn) { btn.disabled = false; if (idleBtnHtml) btn.innerHTML = idleBtnHtml; }
+      kpClearPortalHold(portal, noticeId, btnId, idleBtnHtml);
       return;
     }
     const label = kpFormatHoldTimer(remSec);
     if (notice) {
       notice.classList.remove('hidden');
-      notice.innerHTML = `<i class="fa-solid fa-clock"></i> <span>Too many wrong password attempts. Please wait <strong>${label}</strong> before trying again.</span>`;
+      notice.classList.add('is-locked');
+      notice.innerHTML = `<i class="fa-regular fa-clock"></i><span>Too many failed attempts. Please wait <strong>${label}</strong> before trying again.</span>`;
     }
     if (btn) {
       btn.disabled = true;
-      btn.innerHTML = `<i class="fa-solid fa-lock"></i> Try again in ${label}`;
+      btn.innerHTML = `<i class="fa-regular fa-clock"></i> Try again in ${label}`;
     }
   };
   tick();
-  _kpHoldTimers[key] = setInterval(tick, 1000);
+  _kpHoldTimers[portal] = setInterval(tick, 1000);
+}
+
+async function kpRestorePortalHold(portal, email, noticeId, btnId, idleBtnHtml) {
+  const normEmail = String(email || '').trim().toLowerCase();
+  const localHold = kpGetActivePortalHold(portal, normEmail);
+  if (localHold > Date.now()) {
+    kpStartHoldCountdown(portal, localHold, noticeId, btnId, idleBtnHtml);
+  }
+  // Always sync with authoritative server state so stale local locks never false-block
+  try {
+    const res = await callKhanteApi({
+      action: 'check_login_hold',
+      portal,
+      email: normEmail,
+      device_id: kpGetDeviceId()
+    });
+    if (res?.locked) {
+      const ms = kpComputeHoldMs(res.remaining_seconds, res.locked_until);
+      if (ms > Date.now()) {
+        kpSetPortalHold(portal, normEmail, ms);
+        kpStartHoldCountdown(portal, ms, noticeId, btnId, idleBtnHtml);
+        return true;
+      }
+    }
+    // Server says NOT locked -> clear any stale local hold immediately
+    if (localHold > Date.now() || _kpHoldState[portal]) {
+      kpClearPortalHold(portal, noticeId, btnId, idleBtnHtml);
+    }
+  } catch {}
+  return false;
+}
+
+function kpSyncActiveHoldTimers() {
+  Object.keys(_kpHoldState).forEach((portal) => {
+    const st = _kpHoldState[portal];
+    if (st && st.holdUntilMs > Date.now()) {
+      kpStartHoldCountdown(portal, st.holdUntilMs, st.noticeId, st.btnId, st.idleBtnHtml);
+    }
+  });
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('pageshow', kpSyncActiveHoldTimers);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) kpSyncActiveHoldTimers();
+  });
 }
 
 async function kpSecurePasswordLogin(portal, email, password, noticeId, btnId, idleBtnHtml) {
   const normEmail = String(email || '').trim().toLowerCase();
-  const holdKey = `${portal}_${normEmail}`;
-  const existingHold = kpGetLocalHoldUntil(holdKey);
-  if (existingHold > Date.now()) {
-    kpStartHoldCountdown(holdKey, existingHold, noticeId, btnId, idleBtnHtml);
-    const rem = Math.ceil((existingHold - Date.now()) / 1000);
-    const err = new Error(`Too many wrong password attempts. Please wait ${kpFormatHoldTimer(rem)} before trying again.`);
-    err.locked = true;
-    throw err;
+  // Clear non-locked warning before submitting so a fresh try feels clean
+  const noticePre = noticeId ? document.getElementById(noticeId) : null;
+  if (noticePre && !noticePre.classList.contains('is-locked')) {
+    noticePre.classList.add('hidden');
+    noticePre.innerHTML = '';
   }
 
   try {
@@ -225,8 +339,10 @@ async function kpSecurePasswordLogin(portal, email, password, noticeId, btnId, i
       action: 'secure_password_login',
       portal,
       email: normEmail,
-      password
+      password,
+      device_id: kpGetDeviceId()
     });
+    kpClearPortalHold(portal, noticeId, btnId, idleBtnHtml);
     if (res?.session?.access_token && res?.session?.refresh_token) {
       const { error: setErr } = await sb.auth.setSession({
         access_token: res.session.access_token,
@@ -234,23 +350,21 @@ async function kpSecurePasswordLogin(portal, email, password, noticeId, btnId, i
       });
       if (setErr) throw setErr;
     }
-    kpSetLocalHoldUntil(holdKey, 0);
-    const notice = noticeId ? document.getElementById(noticeId) : null;
-    if (notice) { notice.classList.add('hidden'); notice.innerHTML = ''; }
     return res;
   } catch (err) {
-    if (err?.data?.locked_until) {
-      const ms = kpSetLocalHoldUntil(holdKey, err.data.locked_until);
+    if (err?.data?.locked && (err?.data?.remaining_seconds || err?.data?.locked_until)) {
+      const ms = kpComputeHoldMs(err.data.remaining_seconds, err.data.locked_until);
       if (ms > Date.now()) {
-        kpStartHoldCountdown(holdKey, ms, noticeId, btnId, idleBtnHtml);
+        kpSetPortalHold(portal, normEmail, ms);
+        kpStartHoldCountdown(portal, ms, noticeId, btnId, idleBtnHtml);
       }
       err.locked = true;
     } else if (err?.data?.attempts_left !== undefined && noticeId) {
       const notice = document.getElementById(noticeId);
       if (notice) {
         const left = Number(err.data.attempts_left);
-        notice.classList.remove('hidden');
-        notice.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> <span>Incorrect password. <strong>${left}</strong> attempt${left === 1 ? '' : 's'} remaining before a 12-minute hold.</span>`;
+        notice.classList.remove('hidden', 'is-locked');
+        notice.innerHTML = `<i class="fa-solid fa-circle-exclamation"></i><span>Incorrect email or password. <strong>${left}</strong> attempt${left === 1 ? '' : 's'} remaining.</span>`;
       }
     }
     throw err;
@@ -974,6 +1088,9 @@ async function kpSubmitResetVerify(e) {
   btn.innerHTML = '<span class="spinner-inline"></span> Changing...';
   try {
     const res = await kpResetApi({ action: 'verify_reset', identifier: kpResetIdentifier, token, new_password: p1 });
+    kpClearPortalHold('customer');
+    kpClearPortalHold('owner');
+    kpClearPortalHold('pwchange');
     if (res.session?.access_token && res.session?.refresh_token) {
       await sb.auth.setSession({ access_token: res.session.access_token, refresh_token: res.session.refresh_token });
       showToast('Password changed. You are signed in.', 'success');

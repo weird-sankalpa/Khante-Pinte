@@ -149,14 +149,23 @@ async function generateUniqueOrderCode(
 }
 
 const MAX_PASSWORD_ATTEMPTS = 5;
-const PASSWORD_HOLD_MS = 12 * 60 * 1000; // 12 minutes
+const PASSWORD_HOLD_MS = 2 * 60 * 1000; // 2 minutes
 
 function formatHoldDuration(sec: number): string {
   const s = Math.max(1, Math.ceil(sec));
   const mins = Math.floor(s / 60);
   const rem = s % 60;
   if (mins <= 0) return `${rem}s`;
-  return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
+  return `${mins}m ${String(rem).padStart(2, "0")}s`;
+}
+
+function getClientIp(req: Request): string {
+  const raw =
+    req.headers.get("cf-connecting-ip") ||
+    req.headers.get("x-forwarded-for") ||
+    req.headers.get("x-real-ip") ||
+    "";
+  return raw.split(",")[0].trim().slice(0, 64) || "unknown";
 }
 
 const DEFAULT_REWARD_TIERS = [
@@ -1408,104 +1417,218 @@ Deno.serve(async (req: Request) => {
       return json({ order_code: orderCode });
     }
 
-    // SECURITY: SERVER-ENFORCED PASSWORD LOGIN (5 wrong attempts -> 12-minute hold)
+    // SECURITY: CHECK ACTIVE HOLD STATUS (restores 2-minute hold even after Back / refresh)
+    if (action === "check_login_hold") {
+      const portal = String(body.portal || "customer").trim().toLowerCase();
+      const email = String(body.email || "").trim().toLowerCase();
+      const deviceId = String(body.device_id || "").trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64);
+
+      const keys: string[] = [];
+      if (portal === "pwchange" && callerUser?.email) {
+        keys.push(`pwchange:${String(callerUser.email).trim().toLowerCase()}`);
+      } else {
+        if (email) keys.push(`login:${portal}:${email}`);
+        if (deviceId) keys.push(`login_dev:${portal}:${deviceId}`);
+      }
+
+      if (keys.length === 0) return json({ locked: false, locked_until: null, remaining_seconds: 0 });
+
+      const { data: rows } = await admin
+        .from("login_rate_limits")
+        .select("rate_key, locked_until")
+        .in("rate_key", keys);
+
+      const nowMs = Date.now();
+      let maxLockMs = 0;
+      let maxLockIso: string | null = null;
+      const expiredKeys: string[] = [];
+      for (const r of rows || []) {
+        if (r?.locked_until) {
+          const ms = new Date(r.locked_until).getTime();
+          if (ms > nowMs) {
+            if (ms > maxLockMs) {
+              maxLockMs = ms;
+              maxLockIso = r.locked_until;
+            }
+          } else {
+            expiredKeys.push(r.rate_key);
+          }
+        }
+      }
+      if (expiredKeys.length > 0) {
+        await admin.from("login_rate_limits").upsert(
+          expiredKeys.map((k) => ({
+            rate_key: k,
+            failed_attempts: 0,
+            locked_until: null,
+            updated_at: new Date().toISOString(),
+          }))
+        );
+      }
+      if (maxLockMs > nowMs) {
+        return json({
+          locked: true,
+          locked_until: maxLockIso,
+          remaining_seconds: Math.ceil((maxLockMs - nowMs) / 1000),
+        });
+      }
+      return json({ locked: false, locked_until: null, remaining_seconds: 0 });
+    }
+
+    // SECURITY: SERVER-ENFORCED PASSWORD LOGIN (5 wrong attempts -> 2-minute hold)
     if (action === "secure_password_login") {
       const email = String(body.email || "").trim().toLowerCase();
       const password = String(body.password || "");
       const portal = String(body.portal || "customer").trim().toLowerCase();
+      const deviceId = String(body.device_id || "").trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64);
 
       if (!isValidRealEmail(email) || !password) {
         return json({ error: "Please enter a valid email address and password." }, 400);
       }
 
-      const rateKey = `login:${portal}:${email}`;
-      const nowMs = Date.now();
-      const { data: rateRow } = await admin
-        .from("login_rate_limits")
-        .select("failed_attempts, locked_until")
-        .eq("rate_key", rateKey)
-        .maybeSingle();
+      const emailKey = `login:${portal}:${email}`;
+      const devKey = deviceId ? `login_dev:${portal}:${deviceId}` : "";
+      const checkKeys = [emailKey, devKey].filter(Boolean);
 
-      if (rateRow?.locked_until) {
-        const lockMs = new Date(rateRow.locked_until).getTime();
-        if (lockMs > nowMs) {
-          const remainingSec = Math.ceil((lockMs - nowMs) / 1000);
-          return json(
-            {
-              error: `Too many incorrect password attempts. Login is on hold for ${formatHoldDuration(remainingSec)}.`,
-              locked: true,
-              locked_until: rateRow.locked_until,
-              remaining_seconds: remainingSec,
-              attempts_left: 0,
-            },
-            429
-          );
-        } else {
-          // 12-minute hold expired — reset cleanly for a fresh 5 attempts
-          await admin.from("login_rate_limits").upsert({
-            rate_key: rateKey,
+      const nowMs = Date.now();
+      const { data: rateRows } = await admin
+        .from("login_rate_limits")
+        .select("rate_key, failed_attempts, locked_until")
+        .in("rate_key", checkKeys);
+
+      const rowByKey = new Map<string, { rate_key: string; failed_attempts: number; locked_until: string | null }>();
+      for (const r of rateRows || []) rowByKey.set(r.rate_key, r);
+
+      const expiredKeys: string[] = [];
+      let emailLockMs = 0;
+      let emailLockIso: string | null = null;
+      let devLockMs = 0;
+      let devLockIso: string | null = null;
+      let emailFailed = 0;
+      let devFailed = 0;
+
+      const emailRow = rowByKey.get(emailKey);
+      if (emailRow?.locked_until) {
+        const ms = new Date(emailRow.locked_until).getTime();
+        if (ms > nowMs) { emailLockMs = ms; emailLockIso = emailRow.locked_until; }
+        else { expiredKeys.push(emailKey); }
+      } else if (emailRow) {
+        emailFailed = Number(emailRow.failed_attempts || 0);
+      }
+
+      const devRow = devKey ? rowByKey.get(devKey) : undefined;
+      if (devRow?.locked_until) {
+        const ms = new Date(devRow.locked_until).getTime();
+        if (ms > nowMs) { devLockMs = ms; devLockIso = devRow.locked_until; }
+        else { expiredKeys.push(devKey); }
+      } else if (devRow) {
+        devFailed = Number(devRow.failed_attempts || 0);
+      }
+
+      // Clean up any expired locks immediately
+      if (expiredKeys.length > 0) {
+        await admin.from("login_rate_limits").upsert(
+          expiredKeys.map((k) => ({
+            rate_key: k,
             failed_attempts: 0,
             locked_until: null,
             updated_at: new Date().toISOString(),
-          });
-        }
+          }))
+        );
+      }
+
+      // If either this account OR this device is in an active 2-minute hold, enforce the wait
+      const activeLockMs = Math.max(emailLockMs, devLockMs);
+      const activeLockIso = emailLockMs >= devLockMs ? emailLockIso : devLockIso;
+      if (activeLockMs > nowMs && activeLockIso) {
+        const remainingSec = Math.ceil((activeLockMs - nowMs) / 1000);
+        return json(
+          {
+            error: `Too many failed attempts. Please try again in ${formatHoldDuration(remainingSec)}.`,
+            locked: true,
+            locked_until: activeLockIso,
+            remaining_seconds: remainingSec,
+            attempts_left: 0,
+          },
+          429
+        );
       }
 
       const { data: signInData, error: signInErr } = await anon.auth.signInWithPassword({ email, password });
 
       if (signInErr || !signInData?.session) {
-        const prevFailed = (rateRow?.locked_until && new Date(rateRow.locked_until).getTime() <= nowMs)
-          ? 0
-          : Number(rateRow?.failed_attempts || 0);
-        const nextFailed = prevFailed + 1;
-        const attemptsLeft = Math.max(0, MAX_PASSWORD_ATTEMPTS - nextFailed);
+        const errMsgLower = String(signInErr?.message || "").toLowerCase();
+        // Do not punish attempt counter for non-password issues like unconfirmed email or upstream rate limits
+        if (errMsgLower.includes("email not confirmed")) {
+          return json({ error: "Please confirm your email address before signing in." }, 401);
+        }
+        if (signInErr?.status === 429 || errMsgLower.includes("rate limit") || errMsgLower.includes("too many requests")) {
+          return json({ error: "Too many requests right now. Please wait a moment and try again." }, 429);
+        }
 
-        if (nextFailed >= MAX_PASSWORD_ATTEMPTS) {
+        const nextEmailFailed = emailFailed + 1;
+        const nextDevFailed = devKey ? devFailed + 1 : 0;
+        const hitLimit = nextEmailFailed >= MAX_PASSWORD_ATTEMPTS || (devKey && nextDevFailed >= MAX_PASSWORD_ATTEMPTS);
+        const attemptsLeft = Math.max(
+          0,
+          Math.min(
+            MAX_PASSWORD_ATTEMPTS - nextEmailFailed,
+            devKey ? MAX_PASSWORD_ATTEMPTS - nextDevFailed : MAX_PASSWORD_ATTEMPTS
+          )
+        );
+
+        const nowIso = new Date().toISOString();
+        if (hitLimit) {
           const lockedUntilIso = new Date(nowMs + PASSWORD_HOLD_MS).toISOString();
-          await admin.from("login_rate_limits").upsert({
-            rate_key: rateKey,
-            failed_attempts: nextFailed,
-            locked_until: lockedUntilIso,
-            updated_at: new Date().toISOString(),
-          });
+          const upserts = [
+            { rate_key: emailKey, failed_attempts: nextEmailFailed, locked_until: lockedUntilIso, updated_at: nowIso },
+          ];
+          if (devKey) {
+            upserts.push({ rate_key: devKey, failed_attempts: nextDevFailed, locked_until: lockedUntilIso, updated_at: nowIso });
+          }
+          await admin.from("login_rate_limits").upsert(upserts);
           return json(
             {
-              error: "Incorrect password 5 times. Login is now on hold for 12 minutes. Please try again later.",
+              error: "Too many failed attempts. Please try again in 2m 00s.",
               locked: true,
               locked_until: lockedUntilIso,
               remaining_seconds: Math.floor(PASSWORD_HOLD_MS / 1000),
               attempts_left: 0,
-              failed_attempts: nextFailed,
+              failed_attempts: Math.max(nextEmailFailed, nextDevFailed),
             },
             429
           );
         }
 
-        await admin.from("login_rate_limits").upsert({
-          rate_key: rateKey,
-          failed_attempts: nextFailed,
-          locked_until: null,
-          updated_at: new Date().toISOString(),
-        });
+        const upserts = [
+          { rate_key: emailKey, failed_attempts: nextEmailFailed, locked_until: null, updated_at: nowIso },
+        ];
+        if (devKey) {
+          upserts.push({ rate_key: devKey, failed_attempts: nextDevFailed, locked_until: null, updated_at: nowIso });
+        }
+        await admin.from("login_rate_limits").upsert(upserts);
 
         return json(
           {
-            error: `Incorrect email or password. ${attemptsLeft} attempt${attemptsLeft === 1 ? "" : "s"} left before a 12-minute hold.`,
+            error: `Incorrect email or password. ${attemptsLeft} attempt${attemptsLeft === 1 ? "" : "s"} remaining.`,
             locked: false,
             attempts_left: attemptsLeft,
-            failed_attempts: nextFailed,
+            failed_attempts: Math.max(nextEmailFailed, nextDevFailed),
           },
           401
         );
       }
 
-      // Login succeeded — clear any failed attempts
-      await admin.from("login_rate_limits").upsert({
-        rate_key: rateKey,
-        failed_attempts: 0,
-        locked_until: null,
-        updated_at: new Date().toISOString(),
-      });
+      // Login succeeded — reset failed attempts cleanly on both account & device
+      const nowIso = new Date().toISOString();
+      await admin.from("login_rate_limits").upsert(
+        checkKeys.map((k) => ({
+          rate_key: k,
+          failed_attempts: 0,
+          locked_until: null,
+          updated_at: nowIso,
+        }))
+      );
 
       return json({
         session: {
@@ -1516,7 +1639,7 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    // CUSTOMER: RELIABLE PASSWORD CHANGE (Verifies current password with 5-attempt / 12-min hold, updates cleanly)
+    // CUSTOMER: RELIABLE PASSWORD CHANGE (Verifies current password with 5-attempt / 2-min hold, updates cleanly)
     if (action === "change_customer_password") {
       if (!callerUser || !callerUser.email) {
         return json({ error: "Please sign in first." }, 401);
@@ -1539,13 +1662,14 @@ Deno.serve(async (req: Request) => {
         .eq("rate_key", rateKey)
         .maybeSingle();
 
+      let prevFailed = Number(rateRow?.failed_attempts || 0);
       if (rateRow?.locked_until) {
         const lockMs = new Date(rateRow.locked_until).getTime();
         if (lockMs > nowMs) {
           const remainingSec = Math.ceil((lockMs - nowMs) / 1000);
           return json(
             {
-              error: `Too many wrong current password attempts. Please wait ${formatHoldDuration(remainingSec)} before trying again.`,
+              error: `Too many failed attempts. Please try again in ${formatHoldDuration(remainingSec)}.`,
               locked: true,
               locked_until: rateRow.locked_until,
               remaining_seconds: remainingSec,
@@ -1553,14 +1677,19 @@ Deno.serve(async (req: Request) => {
             },
             429
           );
+        } else {
+          prevFailed = 0;
+          await admin.from("login_rate_limits").upsert({
+            rate_key: rateKey,
+            failed_attempts: 0,
+            locked_until: null,
+            updated_at: new Date().toISOString(),
+          });
         }
       }
 
       const { error: verifyErr } = await anon.auth.signInWithPassword({ email, password: currentPassword });
       if (verifyErr) {
-        const prevFailed = (rateRow?.locked_until && new Date(rateRow.locked_until).getTime() <= nowMs)
-          ? 0
-          : Number(rateRow?.failed_attempts || 0);
         const nextFailed = prevFailed + 1;
         const attemptsLeft = Math.max(0, MAX_PASSWORD_ATTEMPTS - nextFailed);
 
@@ -1574,7 +1703,7 @@ Deno.serve(async (req: Request) => {
           });
           return json(
             {
-              error: "Incorrect current password 5 times. Password change is on hold for 12 minutes.",
+              error: "Too many failed attempts. Please try again in 2m 00s.",
               locked: true,
               locked_until: lockedUntilIso,
               remaining_seconds: Math.floor(PASSWORD_HOLD_MS / 1000),
@@ -1593,7 +1722,7 @@ Deno.serve(async (req: Request) => {
 
         return json(
           {
-            error: `Current password is incorrect. ${attemptsLeft} attempt${attemptsLeft === 1 ? "" : "s"} left before a 12-minute hold.`,
+            error: `Incorrect current password. ${attemptsLeft} attempt${attemptsLeft === 1 ? "" : "s"} remaining.`,
             locked: false,
             attempts_left: attemptsLeft,
           },

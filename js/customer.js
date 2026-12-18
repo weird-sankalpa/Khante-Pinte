@@ -608,9 +608,21 @@ function hmGo(target) {
 
 function openAuthModal(fromCheckout = false) {
   authFromCheckout = fromCheckout;
+  const notice = document.getElementById('authHoldNotice');
+  if (notice && !notice.classList.contains('is-locked')) {
+    notice.classList.add('hidden');
+    notice.innerHTML = '';
+  }
   setAuthTabMode('signin');
   toggleCustomerOtpMode(false);
   openModal('authModal');
+  kpRestorePortalHold(
+    'customer',
+    document.getElementById('authEmailInput')?.value || '',
+    'authHoldNotice',
+    'authPassSubmitBtn',
+    '<i class="fa-solid fa-right-to-bracket"></i> Sign In'
+  );
 }
 
 function setAuthTabMode(mode) {
@@ -629,10 +641,21 @@ function setAuthTabMode(mode) {
   const gText = document.getElementById('googleAuthBtnText');
   if (gText) gText.textContent = isSignUp ? 'Sign up with Google' : 'Sign in with Google';
   const btn = document.getElementById('authPassSubmitBtn');
-  if (btn && !btn.disabled) {
-    btn.innerHTML = isSignUp
-      ? '<i class="fa-solid fa-user-plus"></i> Create Account'
-      : '<i class="fa-solid fa-right-to-bracket"></i> Sign In';
+  const notice = document.getElementById('authHoldNotice');
+  if (isSignUp) {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = '<i class="fa-solid fa-user-plus"></i> Create Account';
+    }
+    if (notice) notice.classList.add('hidden');
+  } else {
+    const activeHold = kpGetActivePortalHold('customer', document.getElementById('authEmailInput')?.value || '');
+    if (activeHold > Date.now()) {
+      kpStartHoldCountdown('customer', activeHold, 'authHoldNotice', 'authPassSubmitBtn', '<i class="fa-solid fa-right-to-bracket"></i> Sign In');
+    } else if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = '<i class="fa-solid fa-right-to-bracket"></i> Sign In';
+    }
   }
 }
 
@@ -686,6 +709,7 @@ async function submitEmailPasswordAuth(e) {
       });
       const { error } = await sb.auth.signInWithPassword({ email, password });
       if (error) throw error;
+      kpClearPortalHold('customer', 'authHoldNotice', 'authPassSubmitBtn', idleBtnHtml);
     } else {
       await kpSecurePasswordLogin('customer', email, password, 'authHoldNotice', 'authPassSubmitBtn', idleBtnHtml);
     }
@@ -699,7 +723,7 @@ async function submitEmailPasswordAuth(e) {
     if (authFromCheckout && cart.length > 0) openCartModal();
   } catch (err) {
     isLockedHold = Boolean(err?.locked);
-    showToast(err.message || 'Authentication failed.', 'error', isLockedHold ? 'Login On Hold (12 Min)' : 'Sign In Failed');
+    showToast(err.message || 'Incorrect email or password.', 'error', isLockedHold ? 'Login Temporarily Paused' : 'Incorrect Password');
   } finally {
     if (!isLockedHold) {
       btn.disabled = false;
@@ -2686,11 +2710,11 @@ async function submitCustomerPasswordChange(e) {
   if (p1 === oldPass) return showToast('New password must be different from your current password.', 'error');
 
   const idleHtml = '<i class="fa-solid fa-key"></i> Update Password';
-  const holdKey = `pwchange_${(currentUser.email || '').toLowerCase()}`;
-  const existingHold = kpGetLocalHoldUntil(holdKey);
-  if (existingHold > Date.now()) {
-    kpStartHoldCountdown(holdKey, existingHold, 'cpHoldNotice', 'cpSaveBtn', idleHtml);
-    return showToast('Too many wrong current password attempts. Please wait for the 12-minute hold to finish.', 'error', 'On Hold');
+  const normEmail = (currentUser.email || '').toLowerCase();
+  const noticePre = document.getElementById('cpHoldNotice');
+  if (noticePre && !noticePre.classList.contains('is-locked')) {
+    noticePre.classList.add('hidden');
+    noticePre.innerHTML = '';
   }
 
   const btn = document.getElementById('cpSaveBtn');
@@ -2703,6 +2727,7 @@ async function submitCustomerPasswordChange(e) {
       new_password: p1
     });
 
+    kpClearPortalHold('pwchange', 'cpHoldNotice', 'cpSaveBtn', idleHtml);
     if (res?.session?.access_token && res?.session?.refresh_token) {
       await sb.auth.setSession({
         access_token: res.session.access_token,
@@ -2710,25 +2735,25 @@ async function submitCustomerPasswordChange(e) {
       }).catch(() => {});
     }
 
-    kpSetLocalHoldUntil(holdKey, 0);
-    const notice = document.getElementById('cpHoldNotice');
-    if (notice) { notice.classList.add('hidden'); notice.innerHTML = ''; }
     ['cpOldPass', 'cpNewPass', 'cpConfirmPass'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
-    showToast('Your account password has been changed successfully.', 'success', 'Password Changed');
+    showToast('Your password has been updated.', 'success', 'Password Updated');
   } catch (err) {
-    if (err?.data?.locked_until) {
+    if (err?.data?.locked && (err?.data?.remaining_seconds || err?.data?.locked_until)) {
       isLockedHold = true;
-      const ms = kpSetLocalHoldUntil(holdKey, err.data.locked_until);
-      if (ms > Date.now()) kpStartHoldCountdown(holdKey, ms, 'cpHoldNotice', 'cpSaveBtn', idleHtml);
+      const ms = kpComputeHoldMs(err.data.remaining_seconds, err.data.locked_until);
+      if (ms > Date.now()) {
+        kpSetPortalHold('pwchange', normEmail, ms);
+        kpStartHoldCountdown('pwchange', ms, 'cpHoldNotice', 'cpSaveBtn', idleHtml);
+      }
     } else if (err?.data?.attempts_left !== undefined) {
       const notice = document.getElementById('cpHoldNotice');
       if (notice) {
         const left = Number(err.data.attempts_left);
-        notice.classList.remove('hidden');
-        notice.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> <span>Current password is incorrect. <strong>${left}</strong> attempt${left === 1 ? '' : 's'} remaining before a 12-minute hold.</span>`;
+        notice.classList.remove('hidden', 'is-locked');
+        notice.innerHTML = `<i class="fa-solid fa-circle-exclamation"></i><span>Incorrect current password. <strong>${left}</strong> attempt${left === 1 ? '' : 's'} remaining.</span>`;
       }
     }
-    showToast(err.message || 'Could not change password.', 'error', isLockedHold ? 'On Hold (12 Min)' : 'Password Error');
+    showToast(err.message || 'Could not update password.', 'error', isLockedHold ? 'Temporarily Paused' : 'Incorrect Password');
   } finally {
     const b = document.getElementById('cpSaveBtn');
     if (b && !isLockedHold) { b.disabled = false; b.innerHTML = idleHtml; }
@@ -3268,6 +3293,9 @@ function renderAccountView() {
       `}
     </div>
   `;
+  if (accountSubTab === 'password') {
+    kpRestorePortalHold('pwchange', currentUser?.email || '', 'cpHoldNotice', 'cpSaveBtn', '<i class="fa-solid fa-key"></i> Update Password');
+  }
 }
 
 async function handlePaymentReturnCallback() {

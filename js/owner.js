@@ -315,7 +315,7 @@ async function ownerPasswordSignIn(e) {
     showToast('Signed in to Owner Dashboard.', 'success');
   } catch (err) {
     isLockedHold = Boolean(err?.locked);
-    showToast(err.message || 'Invalid email or password.', 'error', isLockedHold ? 'Login On Hold (12 Min)' : 'Sign In Failed');
+    showToast(err.message || 'Incorrect email or password.', 'error', isLockedHold ? 'Login Temporarily Paused' : 'Incorrect Password');
     if (!isLockedHold) {
       btn.disabled = false;
       btn.innerHTML = idleHtml;
@@ -558,6 +558,9 @@ function renderOwnerPortal() {
         </button>
       </div>
     `;
+    if (ownerAuthMode === 'password') {
+      kpRestorePortalHold('owner', '', 'ownerHoldNotice', 'ownerPassSubmitBtn', '<i class="fa-solid fa-right-to-bracket"></i> Sign In');
+    }
     return;
   }
 

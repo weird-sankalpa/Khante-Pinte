@@ -2087,7 +2087,7 @@ a {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background-color: rgba(0, 0, 0, 0.48);
+  background-color: rgba(16, 13, 12, 0.44);
   display: none;
   align-items: flex-end;
   justify-content: center;
@@ -2096,7 +2096,7 @@ a {
 
 .modal-backdrop.open {
   display: flex;
-  animation: kpModalFadeIn 0.16s ease-out;
+  animation: kpModalFadeIn 0.18s ease-out;
 }
 
 @keyframes kpModalFadeIn {
@@ -2105,7 +2105,7 @@ a {
 }
 
 @keyframes kpSheetRise {
-  from { opacity: 0; transform: translateY(14px); }
+  from { opacity: 0; transform: translateY(12px); }
   to { opacity: 1; transform: translateY(0); }
 }
 
@@ -2122,31 +2122,32 @@ a {
 
 .modal-sheet {
   width: 100%;
-  max-width: 540px;
+  max-width: 520px;
   max-height: 92vh;
   overflow-y: auto;
   background-color: var(--surface);
   border-top: 1px solid var(--border);
-  border-radius: 18px 18px 0 0;
-  padding: 14px 18px calc(22px + var(--safe-bottom));
-  box-shadow: 0 -6px 24px rgba(0, 0, 0, 0.16);
-  animation: kpSheetRise 0.18s ease-out;
+  border-radius: 16px 16px 0 0;
+  padding: 16px 18px calc(22px + var(--safe-bottom));
+  box-shadow: 0 -4px 20px rgba(16, 13, 12, 0.12);
+  animation: kpSheetRise 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 @media (min-width: 700px) {
   .modal-sheet {
     border: 1px solid var(--border);
-    border-radius: 16px;
-    padding: 22px;
-    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.18);
+    border-radius: 14px;
+    padding: 22px 24px;
+    box-shadow: 0 12px 32px rgba(16, 13, 12, 0.14);
   }
 }
 
 .sheet-handle {
-  width: 38px;
+  width: 36px;
   height: 4px;
   border-radius: 99px;
   background-color: var(--border-strong);
+  opacity: 0.7;
   margin: 0 auto 12px;
 }
 
@@ -2162,16 +2163,16 @@ a {
   justify-content: space-between;
   gap: 12px;
   padding-bottom: 12px;
-  margin-bottom: 14px;
+  margin-bottom: 16px;
   border-bottom: 1px solid var(--border);
 }
 
 .modal-title {
   font-family: var(--font-display);
-  font-size: 1.32rem;
-  line-height: 1;
+  font-size: 1.24rem;
+  line-height: 1.1;
   margin: 0;
-  letter-spacing: 0.5px;
+  letter-spacing: 0.4px;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -2486,76 +2487,84 @@ a {
 }
 
 /* ==========================================================================
-   TOASTS / POPUPS & UTILITY STATES (Polished Elevated Style)
+   TOASTS / POPUPS & UTILITY STATES (Simple, Clean & Smooth)
    ========================================================================== */
 .toast-container {
   position: fixed;
-  top: calc(70px + var(--safe-top));
-  right: 14px;
-  left: 14px;
-  z-index: 140;
+  top: calc(14px + var(--safe-top));
+  right: 12px;
+  left: 12px;
+  max-width: 400px;
+  margin: 0 auto;
+  z-index: 160;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   pointer-events: none;
 }
 
-@media (min-width: 600px) {
+@media (min-width: 640px) {
   .toast-container {
+    top: calc(70px + var(--safe-top));
     left: auto;
-    width: 370px;
+    right: 18px;
+    margin: 0;
+    width: 356px;
+    max-width: 356px;
   }
 }
 
 .toast {
   background-color: var(--surface);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--crimson);
   color: var(--cream);
-  padding: 12px 13px;
-  border-radius: 14px;
-  box-shadow: 0 12px 32px rgba(18, 12, 10, 0.16);
+  padding: 11px 12px 11px 13px;
+  border-radius: 11px;
+  box-shadow: 0 6px 20px rgba(18, 12, 10, 0.10);
   display: flex;
   align-items: flex-start;
-  gap: 11px;
+  gap: 10px;
   pointer-events: auto;
   opacity: 0;
-  transform: translateY(-10px) scale(0.97);
-  transition: opacity 0.22s ease, transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  transform: translateY(-8px);
+  transition: opacity 0.2s ease, transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .toast.is-visible {
   opacity: 1;
-  transform: translateY(0) scale(1);
+  transform: translateY(0);
 }
 
 .toast.is-leaving {
   opacity: 0;
-  transform: translateY(-8px) scale(0.97);
+  transform: translateY(-6px);
 }
 
 .toast-icon {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
   background-color: var(--crimson-soft);
   color: var(--crimson);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 1rem;
+  font-size: 0.86rem;
   flex-shrink: 0;
+  margin-top: 1px;
 }
 
-.toast.success { border-color: var(--open-border); }
+.toast.success { border-left-color: var(--open); }
 .toast.success .toast-icon { background-color: var(--open-bg); color: var(--open); }
 
-.toast.error { border-color: var(--closed-border); }
+.toast.error { border-left-color: var(--closed); }
 .toast.error .toast-icon { background-color: var(--closed-bg); color: var(--closed); }
 
-.toast.offer { border-color: var(--crimson); }
+.toast.offer { border-left-color: var(--crimson); }
 .toast.offer .toast-icon { background-color: var(--crimson); color: #ffffff; }
 
-.toast.celebrate { border-color: #d97706; }
+.toast.celebrate { border-left-color: #d97706; }
 .toast.celebrate .toast-icon { background-color: #fef3c7; color: #b45309; }
 
 .toast-body {
@@ -2564,38 +2573,52 @@ a {
 }
 
 .toast-title {
-  font-size: 0.82rem;
-  font-weight: 800;
+  font-size: 0.81rem;
+  font-weight: 700;
   line-height: 1.25;
   color: var(--cream);
   margin-bottom: 2px;
 }
 
 .toast-msg {
-  font-size: 0.79rem;
-  font-weight: 500;
-  line-height: 1.38;
+  font-size: 0.78rem;
+  font-weight: 450;
+  line-height: 1.42;
   color: var(--text-secondary);
 }
 
 .toast-close {
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
   border-radius: 0;
   border: none;
   background: transparent;
   color: var(--text-muted);
+  opacity: 0.7;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 0.9rem;
+  font-size: 0.84rem;
   flex-shrink: 0;
   cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
   transition: color 0.14s ease, opacity 0.14s ease;
 }
 
 .toast-close:hover {
   color: var(--cream);
+  opacity: 1;
+}
+
+html[data-theme="dark"] .toast {
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36);
+}
+
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme="light"]) .toast {
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36);
+  }
 }
 
 .empty-state {
@@ -6983,7 +7006,7 @@ main.container,
 }
 
 /* ==========================================================================
-   SHOW / HIDE PASSWORD EYE ICON & 12-MINUTE LOCKOUT NOTICE
+   SHOW / HIDE PASSWORD EYE ICON & 2-MINUTE LOCKOUT NOTICE
    ========================================================================== */
 .pw-input-wrap {
   position: relative;
@@ -7048,15 +7071,23 @@ main.container,
 
 .auth-hold-notice {
   display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 9px 11px;
-  border-radius: var(--radius-sm);
+  align-items: center;
+  gap: 9px;
+  padding: 10px 12px;
+  border-radius: 10px;
   background-color: var(--closed-bg);
-  border: 1px solid rgba(220, 38, 38, 0.28);
-  color: var(--closed);
-  font-size: 0.78rem;
+  border: 1px solid var(--closed-border);
+  color: var(--closed-text);
+  font-size: 0.8rem;
+  font-weight: 500;
   line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  animation: kpNoticeFadeIn 0.18s ease-out;
+}
+
+@keyframes kpNoticeFadeIn {
+  from { opacity: 0; transform: translateY(-3px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 
 .auth-hold-notice.hidden {
@@ -7064,6 +7095,12 @@ main.container,
 }
 
 .auth-hold-notice i {
-  margin-top: 2px;
+  font-size: 0.9rem;
+  color: var(--closed);
   flex-shrink: 0;
+}
+
+.auth-hold-notice strong {
+  font-weight: 700;
+  color: var(--closed);
 }

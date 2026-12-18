@@ -101,7 +101,7 @@ async function riderPasswordSignIn(e) {
     showToast('Signed in to Rider App.', 'success');
   } catch (err) {
     isLockedHold = Boolean(err?.locked);
-    showToast(err.message || 'Invalid email or password.', 'error', isLockedHold ? 'Login On Hold (12 Min)' : 'Sign In Failed');
+    showToast(err.message || 'Incorrect email or password.', 'error', isLockedHold ? 'Login Temporarily Paused' : 'Incorrect Password');
     if (!isLockedHold) {
       btn.disabled = false;
       btn.innerHTML = idleHtml;
@@ -215,6 +215,9 @@ function renderRiderPortal() {
         </button>
       </div>
     `;
+    if (riderAuthMode === 'password') {
+      kpRestorePortalHold('rider', '', 'riderHoldNotice', 'riderPassSubmitBtn', '<i class="fa-solid fa-right-to-bracket"></i> Sign In');
+    }
     return;
   }
 
